@@ -1,0 +1,298 @@
+//! The mission's markers. The Story Host's game makes them from its mission script; the friend's runs no mission, so its
+//! map was empty but for the host's own waypoint.
+//!
+//! Which of the hundreds of markers are the mission's: those a script holds that were not there before the mission began.
+//! What the friend's map has itself (same kind, same place) is not put there twice.
+
+use super::*;
+use crate::game::mem;
+use revived_proto::{Mark, MAX_MARKS};
+use std::collections::BTreeSet;
+use viper_rt::engine::gameui as ui;
+
+const N_GET_BLIP_COORDS: u64 = 0x6842_59FC_DFE3_CE68;
+const LOOK_EVERY: Duration = Duration::from_millis(400);
+/// A marker that moved less than this is where it was.
+const MOVED_M: f32 = 1.0;
+const SAME_PLACE_M: f32 = 4.0;
+const AT_THE_START: Duration = Duration::from_secs(6);
+/// How much of a marker is read at once.
+const BLIP_BYTES: usize = 0x150;
+
+#[derive(Default)]
+pub(super) struct Marks {
+    last: Option<Instant>,
+    /// As the host: the markers there are while no mission runs, and since when; the ones that were there before the
+    /// mission that runs now; and what was said last.
+    idle: BTreeMap<u32, Instant>,
+    before: Option<BTreeSet<u32>>,
+    told: Option<Vec<Mark>>,
+    /// As the friend: what the host has, and what stands for it on our map.
+    want: Option<Vec<Mark>>,
+    shown: BTreeMap<u32, Shown>,
+}
+
+#[derive(Clone, Copy)]
+struct Shown {
+    blip: u32,
+    mark: Mark,
+}
+
+/// A marker of this game.
+struct Blip {
+    id: u32,
+    kind: u32,
+    style: u32,
+    radius: f32,
+    by_script: bool,
+}
+
+/// Every live marker of this game.
+fn blips() -> Vec<Blip> {
+    use g::{blip as b, pool as p};
+    let mut out = Vec::new();
+    let Some(pool) = mem::global_ptr(g::BLIP_POOL as usize) else { return out };
+    // SAFETY: the pool the title allocates its markers from; every read fails softly.
+    let (storage, stride, capacity, flags, live) = unsafe {
+        (
+            mem::read::<usize>(pool + p::STORAGE),
+            mem::read::<u32>(pool + p::STRIDE) as usize,
+            mem::read::<u32>(pool + p::CAPACITY) as usize,
+            mem::read::<usize>(pool + p::FLAGS),
+            mem::read::<u32>(pool + p::LIVE_MASK),
+        )
+    };
+    if !mem::ptr_ok(storage) || !(BLIP_BYTES..=0x1000).contains(&stride) || capacity > 8192 || live == 0 {
+        return out;
+    }
+    let mut slots = vec![0u8; capacity * 4];
+    if !mem::read_into(flags, &mut slots) {
+        return out;
+    }
+    let area = viper_rt::link::game_addr(g::BLIP_RADIUS_VTABLE);
+    for (i, f) in slots.chunks_exact(4).enumerate() {
+        if live & !u32::from_le_bytes([f[0], f[1], f[2], f[3]]) != 0 {
+            continue;
+        }
+        let mut raw = [0u8; BLIP_BYTES];
+        if !mem::read_into(storage + i * stride, &mut raw) {
+            continue;
+        }
+        let u32_at = |o: usize| u32::from_le_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]]);
+        let ptr_at = |o: usize| u64::from_le_bytes(raw[o..o + 8].try_into().unwrap()) as usize;
+        if raw[b::REMOVING] != 0 || raw[b::APPLIED] == 0 || u32_at(b::ID) == 0 {
+            continue;
+        }
+        let (kind, place) = (u32_at(b::TYPE), ptr_at(b::PROVIDER));
+        if !mem::ptr_ok(place) {
+            continue;
+        }
+        // SAFETY: the marker's own list of looks and its place; fail softly.
+        let (style, radius) = unsafe {
+            let looks = ptr_at(b::STYLES);
+            let n = if mem::ptr_ok(looks & !7) { u32_at(b::STYLE_COUNT).min(8) as usize } else { 0 };
+            let style = (0..n).map(|i| mem::read::<u32>(looks + 4 * i)).find(|s| *s != 0 && *s != kind).unwrap_or(0);
+            let round = mem::read::<usize>(place) == area;
+            (style, if round { mem::read::<f32>(place + b::RADIUS_EXTENT) } else { 0.0 })
+        };
+        out.push(Blip { id: u32_at(b::ID), kind, style, radius: if radius.is_finite() { radius.max(0.0) } else { 0.0 }, by_script: raw[b::REFS] != 0 });
+    }
+    out
+}
+
+/// The markers that have nothing to do with the mission that has just begun. Its script can make the first one a moment
+/// before it says that it runs.
+fn there_before(idle: &BTreeMap<u32, Instant>, now: Instant) -> BTreeSet<u32> {
+    idle.iter().filter(|(_, since)| now.duration_since(**since) >= AT_THE_START).map(|(id, _)| *id).collect()
+}
+
+/// Worth telling: another set of markers, another look, or one that moved.
+fn differs(a: &[Mark], b: &[Mark]) -> bool {
+    a.len() != b.len()
+        || a.iter().zip(b).any(|(a, b)| {
+            (a.key, a.kind, a.style) != (b.key, b.kind, b.style) || (a.radius - b.radius).abs() > MOVED_M || far(a.at, b.at, MOVED_M)
+        })
+}
+
+fn far(a: [f32; 3], b: [f32; 3], m: f32) -> bool {
+    Vec3::new(a[0], a[1], a[2]).distance(Vec3::new(b[0], b[1], b[2])) > m
+}
+
+/// A moved area is made again (its place is fixed when it is made), and so is one that looks different now.
+fn make_again(was: &Mark, now: &Mark) -> bool {
+    (was.kind, was.style) != (now.kind, now.style) || (was.radius > 0.0) != (now.radius > 0.0) || (now.radius > 0.0 && differs(&[*was], &[*now]))
+}
+
+impl Marks {
+    pub(super) fn theirs(&mut self, marks: Vec<Mark>) {
+        self.want = Some(marks);
+    }
+
+    pub(super) fn untold(&mut self) {
+        self.told = None;
+    }
+
+    fn take_off(&mut self, key: u32) {
+        if let Some(s) = self.shown.remove(&key) {
+            ui::remove_blip(s.blip);
+        }
+    }
+}
+
+impl World {
+    /// Without a connection (`in_coop` false) the markers are still followed: forgotten, every marker a script holds
+    /// was the mission's for a host who came back in the middle of one.
+    pub(super) fn marks_tick(&mut self, hosting: bool, in_coop: bool) {
+        if !crate::game::blips::ready() || !due(&mut self.together.marks.last, LOOK_EVERY) {
+            return;
+        }
+        if hosting || !in_coop {
+            self.marks_tell(hosting);
+        } else {
+            self.together.marks.told = None;
+            self.together.marks.before = None;
+            self.together.marks.idle.clear();
+        }
+        self.marks_show(hosting);
+    }
+
+    /// The Story Host's side. `say`: there is somebody to tell.
+    fn marks_tell(&mut self, say: bool) {
+        let all = blips();
+        if !coop::mission_flag_active() {
+            let t = &mut self.together.marks;
+            t.before = None;
+            t.idle.retain(|id, _| all.iter().any(|b| b.id == *id));
+            for b in &all {
+                t.idle.entry(b.id).or_insert_with(Instant::now);
+            }
+            if say {
+                self.marks_say(Vec::new());
+            }
+            return;
+        }
+        let t = &mut self.together.marks;
+        if t.before.is_none() {
+            t.before = Some(there_before(&t.idle, Instant::now()));
+        }
+        if !say {
+            return;
+        }
+        let Some(coords) = self.native(N_GET_BLIP_COORDS) else { return };
+        let waypoint = ui::waypoint_blip_type();
+        let before = self.together.marks.before.as_ref();
+        let mut marks = Vec::new();
+        for b in all {
+            if !b.by_script || Some(b.kind) == waypoint || self.blips.is_ours(b.id) || before.is_some_and(|s| s.contains(&b.id)) {
+                continue;
+            }
+            // SAFETY: GET_BLIP_COORDS(id) -> Vector3; 0, 0, 0 for a marker that is gone.
+            let at = unsafe { cmd::invoke(coords, Args::new().u32(b.id), 2) }.vec3();
+            if !at.is_finite() || (at.x.abs() < 0.01 && at.y.abs() < 0.01) {
+                continue;
+            }
+            marks.push(Mark { key: b.id, kind: b.kind, style: b.style, at: [at.x, at.y, at.z], radius: b.radius.min(20_000.0).floor() });
+        }
+        marks.sort_by_key(|m| m.key);
+        marks.truncate(MAX_MARKS);
+        self.marks_say(marks);
+    }
+
+    fn marks_say(&mut self, marks: Vec<Mark>) {
+        let t = &mut self.together.marks;
+        if crate::game::LOCAL_ID.load(Relaxed) != 0 && t.told.as_ref().is_none_or(|old| differs(old, &marks)) {
+            crate::core::worldlog::event("marks", &format!("{} of the mission's markers", marks.len()));
+            crate::game::story_out(Story::Marks(marks.clone()));
+            t.told = Some(marks);
+        }
+    }
+
+    /// The friend's side: one marker of ours for each of the host's.
+    fn marks_show(&mut self, hosting: bool) {
+        let t = &mut self.together.marks;
+        if ui::blip_mgr() == 0 {
+            t.shown.clear(); // loading: the game dropped its markers itself
+            return;
+        }
+        let want = if hosting { Vec::new() } else { t.want.clone().unwrap_or_default() };
+        let gone: Vec<u32> = t.shown.keys().filter(|k| !want.iter().any(|m| m.key == **k)).copied().collect();
+        for key in gone {
+            t.take_off(key);
+        }
+        t.shown.retain(|_, s| ui::blip_from_id(s.blip) != 0);
+        if want.is_empty() {
+            return;
+        }
+        let mut own: Option<Vec<Blip>> = None;
+        for m in want {
+            let t = &mut self.together.marks;
+            if let Some(s) = t.shown.get_mut(&m.key) {
+                if !make_again(&s.mark, &m) {
+                    if far(s.mark.at, m.at, 0.2) && ui::move_point_blip(s.blip, Vec3::new(m.at[0], m.at[1], m.at[2])) {
+                        s.mark.at = m.at;
+                    }
+                    continue;
+                }
+                t.take_off(m.key);
+            }
+            let ours: Vec<u32> = t.shown.values().map(|s| s.blip).collect();
+            let own = own.get_or_insert_with(blips);
+            if self.own_map_has(own, &ours, &m) || !ui::blip_types().contains(&m.kind) {
+                continue;
+            }
+            let at = Vec3::new(m.at[0], m.at[1], m.at[2]);
+            let made = if m.radius > 0.0 { ui::create_radius_blip(m.kind, at, m.radius) } else { ui::create_point_blip(m.kind, at) };
+            if let Some(blip) = made {
+                if m.style != 0 {
+                    ui::set_blip_style(blip, m.style, true);
+                }
+                self.together.marks.shown.insert(m.key, Shown { blip, mark: m });
+            }
+        }
+    }
+
+    /// This game has the same marker itself, and it is none of those we put there.
+    fn own_map_has(&mut self, own: &[Blip], ours: &[u32], m: &Mark) -> bool {
+        let Some(coords) = self.native(N_GET_BLIP_COORDS) else { return false };
+        own.iter().filter(|b| b.kind == m.kind && !ours.contains(&b.id)).any(|b| {
+            // SAFETY: as in `marks_tell`.
+            let at = unsafe { cmd::invoke(coords, Args::new().u32(b.id), 2) }.vec3();
+            !far([at.x, at.y, at.z], m.at, SAME_PLACE_M)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mark(key: u32, x: f32) -> Mark {
+        Mark { key, kind: 1, style: 0, at: [x, 0.0, 0.0], radius: 0.0 }
+    }
+
+    #[test]
+    fn only_what_changed_is_told() {
+        let was = [mark(1, 10.0), mark(2, 20.0)];
+        assert!(!differs(&was, &was));
+        assert!(!differs(&was, &[mark(1, 10.5), mark(2, 20.0)]), "a person shuffling about is no news");
+        assert!(differs(&was, &[mark(1, 12.0), mark(2, 20.0)]));
+        assert!(differs(&was, &was[..1]));
+        assert!(differs(&was, &[Mark { style: 5, ..was[0] }, was[1]]));
+    }
+
+    #[test]
+    fn a_marker_made_as_the_mission_begins_is_the_missions() {
+        let t = Instant::now();
+        let idle = BTreeMap::from([(1, t), (2, t + Duration::from_secs(59))]);
+        assert_eq!(there_before(&idle, t + Duration::from_secs(60)), BTreeSet::from([1]));
+    }
+
+    #[test]
+    fn a_point_is_moved_and_an_area_made_again() {
+        let area = Mark { radius: 50.0, ..mark(1, 0.0) };
+        assert!(!make_again(&mark(1, 0.0), &mark(1, 90.0)));
+        assert!(make_again(&area, &Mark { at: [90.0, 0.0, 0.0], ..area }));
+        assert!(!make_again(&area, &area));
+        assert!(make_again(&mark(1, 0.0), &area));
+    }
+}

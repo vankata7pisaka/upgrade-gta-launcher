@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/revived-proto",
+    "crates/revived-net",
+    "client",
+    "server",
+]
+
+[workspace.package]
+version = "0.9.5"           # Story Co-op 0.9.5 (Multi-Runtime; based on ReVIved 0.0.91)
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+panic = "abort"
+
+# Debug builds had grown to 14 GB here: every rebuild kept its own copy of half-finished work and full debug info.
+[profile.dev]
+incremental = false
+debug = "line-tables-only"

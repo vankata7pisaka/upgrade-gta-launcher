@@ -1,0 +1,10 @@
+# revived-server.toml: copy next to revived-server(.exe), or pass --config FILE.
+port = 7777
+bind = "0.0.0.0"            # "127.0.0.1" for one-PC loopback tests
+password = ""               # empty = no password
+max_players = 16            # 1..16
+motd = "Welcome to ReVIved"
+exe_sha256 = ""             # 64 hex digits: only clients with this larp.exe may join
+clock_start = 720           # game clock at start, minutes since midnight (720 = noon)
+seconds_per_minute = 2.0    # real seconds per game minute
+weather = 0                 # weather type hash for joiners; 0 = don't touch the weather

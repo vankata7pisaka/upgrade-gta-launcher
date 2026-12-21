@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512">
+  <defs>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="1.6" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="64" height="64" rx="12" fill="#0B0B0D"/>
+  <g fill="none" stroke="#B57BFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)">
+    <!-- trunk: two curved edges -->
+    <path d="M27 56 C29 44 31 34 30.5 23"/>
+    <path d="M33 56 C34 44 35 34 33.5 23"/>
+    <!-- trunk rings -->
+    <path d="M28.6 47 L33.6 47.6 M29.4 39 L34.3 39.4 M30.2 31 L34.6 31.2"/>
+    <!-- fronds -->
+    <path d="M32 22 C25 13 15 13 7 21 C14 22 22 19 32 22"/>
+    <path d="M32 22 C39 12 49 12 57 19 C50 21 41 18 32 22"/>
+    <path d="M32 22 C28 10 21 5 13 6 C18 11 25 13 32 22"/>
+    <path d="M32 22 C36 10 43 5 51 6 C46 11 39 13 32 22"/>
+    <path d="M32 22 C24 22 18 28 16 37 C22 33 28 30 32 22"/>
+    <path d="M32 22 C40 22 46 28 48 37 C42 33 36 30 32 22"/>
+    <!-- ground line -->
+    <path d="M16 56.5 H48" stroke="#E040FB" stroke-width="1.6"/>
+  </g>
+</svg>

@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMax slice">
+  <!-- Upgrade GT(a): an original 80s beach night - sky, striped sun, sea grid, palms. -->
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0d0221"/>
+      <stop offset="0.38" stop-color="#2b0b4f"/>
+      <stop offset="0.6" stop-color="#7a1468"/>
+      <stop offset="0.72" stop-color="#e2366f"/>
+      <stop offset="0.78" stop-color="#ff8a4c"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffe46b"/>
+      <stop offset="0.55" stop-color="#ff8a4c"/>
+      <stop offset="1" stop-color="#ff2e97"/>
+    </linearGradient>
+    <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a0a4e"/>
+      <stop offset="1" stop-color="#0d0221"/>
+    </linearGradient>
+    <mask id="stripes">
+      <rect width="1600" height="900" fill="#fff"/>
+      <rect x="0" y="560" width="1600" height="6" fill="#000"/>
+      <rect x="0" y="584" width="1600" height="9" fill="#000"/>
+      <rect x="0" y="610" width="1600" height="12" fill="#000"/>
+      <rect x="0" y="638" width="1600" height="15" fill="#000"/>
+    </mask>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ff6ec7" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#ff6ec7" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1600" height="700" fill="url(#sky)"/>
+  <g fill="#fff" opacity="0.75">
+    <circle cx="140" cy="90" r="1.6"/><circle cx="380" cy="160" r="1.2"/><circle cx="610" cy="70" r="1.4"/>
+    <circle cx="930" cy="120" r="1.1"/><circle cx="1180" cy="60" r="1.7"/><circle cx="1420" cy="150" r="1.3"/>
+    <circle cx="260" cy="250" r="1"/><circle cx="1320" cy="260" r="1"/><circle cx="760" cy="210" r="1.2"/>
+  </g>
+  <circle cx="800" cy="520" r="300" fill="url(#glow)"/>
+  <circle cx="800" cy="560" r="190" fill="url(#sun)" mask="url(#stripes)"/>
+  <rect y="660" width="1600" height="240" fill="url(#sea)"/>
+  <rect y="658" width="1600" height="3" fill="#ff6ec7" opacity="0.9"/>
+  <g stroke="#ff2e97" stroke-width="2" opacity="0.55" fill="none">
+    <path d="M0 700H1600M0 728H1600M0 764H1600M0 812H1600M0 876H1600"/>
+    <path d="M800 660L800 900M800 660L560 900M800 660L320 900M800 660L80 900M800 660L-160 900M800 660L1040 900M800 660L1280 900M800 660L1520 900M800 660L1760 900"/>
+  </g>
+  <g fill="#0a0118">
+    <!-- left palm -->
+    <path d="M232 900C236 790 246 690 270 600C278 570 290 548 300 532L312 538C296 568 288 596 282 626C262 712 256 806 258 900Z"/>
+    <path d="M306 536C250 500 190 504 130 548C196 520 250 524 300 552Z"/>
+    <path d="M306 536C262 470 200 452 140 462C204 470 256 492 296 548Z"/>
+    <path d="M306 536C322 470 372 440 430 438C376 458 336 492 314 548Z"/>
+    <path d="M306 536C370 500 436 506 494 546C428 522 366 524 314 552Z"/>
+    <path d="M306 536C300 470 270 424 226 400C262 440 284 486 296 548Z"/>
+    <path d="M306 536C352 548 392 584 412 636C380 596 346 568 300 554Z"/>
+    <path d="M306 536C264 552 226 590 210 640C238 600 268 574 312 556Z"/>
+    <!-- right palms -->
+    <path d="M1348 900C1342 800 1330 720 1306 650C1298 628 1288 610 1280 598L1268 604C1282 628 1290 650 1296 674C1314 746 1320 820 1320 900Z"/>
+    <path d="M1274 602C1330 572 1386 578 1440 616C1380 594 1328 596 1282 620Z"/>
+    <path d="M1274 602C1314 544 1370 530 1424 540C1366 546 1320 566 1284 614Z"/>
+    <path d="M1274 602C1258 544 1214 518 1162 516C1210 534 1246 564 1266 614Z"/>
+    <path d="M1274 602C1218 572 1160 576 1110 612C1168 592 1222 594 1268 618Z"/>
+    <path d="M1274 602C1314 612 1350 644 1368 690C1340 654 1310 630 1268 618Z"/>
+    <path d="M1274 602C1236 616 1202 650 1188 694C1212 658 1240 636 1280 620Z"/>
+    <path d="M1462 900C1460 830 1454 770 1440 718L1430 720C1440 770 1444 830 1442 900Z"/>
+    <path d="M1436 718C1476 698 1514 702 1550 728C1510 714 1474 716 1440 732Z"/>
+    <path d="M1436 718C1462 680 1500 672 1536 680C1496 684 1466 700 1442 730Z"/>
+    <path d="M1436 718C1400 696 1362 698 1330 722C1368 710 1404 712 1432 732Z"/>
+    <path d="M1436 718C1420 680 1390 664 1356 664C1388 676 1414 698 1430 730Z"/>
+  </g>
+</svg>

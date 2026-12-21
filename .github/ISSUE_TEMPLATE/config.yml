@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and help
+    url: https://discord.gg/UbvZsSkxz
+    about: Setup questions and quick help on Discord (QQ group 1137057759).
+  - name: NVIDIA graphics cards
+    url: https://github.com/skuza-oss/vodka
+    about: vodka-rdna is made for AMD Radeon cards. On NVIDIA, use VODKA itself.

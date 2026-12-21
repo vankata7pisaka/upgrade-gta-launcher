@@ -1,0 +1,27 @@
+/target/
+/launcher/target/
+/dist/
+/shared-save/
+*.zip
+*.tar.gz
+# Never commit game files, extracted images, screenshots or raw logs.
+*.log
+*.jsonl
+*.png
+*.jpg
+*.jpeg
+*.bmp
+*.dds
+*.xex
+*.exe
+*.dll
+*.pdb
+*.rpf
+*.ytd
+*.sav
+/dump/
+/captures/
+# In-game name-tag icon pack and launcher logo (original artwork, not game art).
+!client/src/overlay/nametags/icons/*.png
+!launcher/assets/*.png
+__pycache__/

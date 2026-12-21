@@ -1,0 +1,10 @@
+[package]
+name = "revived-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "ReVIved UDP relay and session owner"
+
+[dependencies]
+revived-net = { path = "../crates/revived-net" }

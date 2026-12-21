@@ -1,0 +1,17 @@
+# GTA VI Story Mode Co-op Server Configuration
+port = 7777
+save_sync_port = 7778
+bind = "0.0.0.0"
+password = ""
+max_players = 2
+name = "GTA VI Story Co-op (Jason & Lucia)"
+description = "Online Story Mode Co-op with shared savegame"
+tags = "story, coop, jason, lucia"
+lobby = "local"
+
+# Story Co-op settings
+story_coop = true
+host_character = "jason"      # "jason" or "lucia" (friend automatically gets the other)
+save_dir = "shared-save"
+ambient = true
+pvp = "off"                   # Friendly fire off by default (use /pvp or F8 to change)

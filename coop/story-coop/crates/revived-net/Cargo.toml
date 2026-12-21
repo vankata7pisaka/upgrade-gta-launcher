@@ -1,0 +1,10 @@
+[package]
+name = "revived-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "UDP transport, reliable events, clock sync, interpolation"
+
+[dependencies]
+revived-proto = { path = "../revived-proto" }

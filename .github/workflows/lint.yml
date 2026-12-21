@@ -1,0 +1,48 @@
+name: Lint
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # Also started by claude-resolve.yml on the merge commits it pushes.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  black:
+    name: Black (Python format)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install black
+      # Checks every tracked .py file; passes when there are none.
+      - run: black --check --diff .
+
+  clippy:
+    name: Clippy (Rust lint)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      # The version and components pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # On larp's and vodka's code: a failure is a correctness lint; style lints are
+      # shown, not failed on, so larp's own files stay as larp has them and its updates merge
+      # cleanly. not_unsafe_ptr_arg_deref: the entry points the title calls through raw
+      # pointers (FFI) are safe functions by design. New code of ours is kept clippy-clean.
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D clippy::correctness -A clippy::not_unsafe_ptr_arg_deref
