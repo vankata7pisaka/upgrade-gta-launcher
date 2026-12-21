@@ -552,6 +552,12 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
             if due_scan {
                 log_new_right_stick_controls(base as u64, &mut st.seen_right_stick_hashes);
             }
+            if frame % 4 == 0 {
+                update_back_context(base as u64);
+            }
+            if due_scan {
+                trace_controls(base as u64);
+            }
             let was_mg = MINIGAME_RIGHT_STICK_ACTIVE.swap(mg, Ordering::Release);
             if mg != was_mg {
                 let matched_hash = matched_ctl.and_then(|ctl| {
@@ -1434,6 +1440,180 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings) {
                 SLOT_COMBO_STATE[slot].store(value.to_bits(), Ordering::Relaxed);
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Upgrade GT(a): the controls that are live now (`LARP_CONTROLS_TRACE=1`), and the
+// screens Esc goes back out of (the phone and the like, which are not menus)
+// ---------------------------------------------------------------------------
+
+/// Control names the trace shows by name (GTA's `INPUT_*` names; `joaat` of the lowercase name).
+const KNOWN_CONTROL_NAMES: &[&str] = &[
+    "INPUT_NEXT_CAMERA", "INPUT_LOOK_LR", "INPUT_LOOK_UD", "INPUT_SPRINT", "INPUT_JUMP", "INPUT_ENTER", "INPUT_ATTACK",
+    "INPUT_AIM", "INPUT_LOOK_BEHIND", "INPUT_PHONE", "INPUT_SPECIAL_ABILITY", "INPUT_DUCK", "INPUT_COVER",
+    "INPUT_RELOAD", "INPUT_TALK", "INPUT_DETONATE", "INPUT_HUD_SPECIAL", "INPUT_ARREST", "INPUT_ACCURATE_AIM",
+    "INPUT_CONTEXT", "INPUT_CONTEXT_SECONDARY", "INPUT_WEAPON_SPECIAL", "INPUT_WEAPON_SPECIAL_TWO", "INPUT_DIVE",
+    "INPUT_DROP_WEAPON", "INPUT_DROP_AMMO", "INPUT_THROW_GRENADE", "INPUT_SELECT_WEAPON", "INPUT_NEXT_WEAPON",
+    "INPUT_PREV_WEAPON", "INPUT_MAP", "INPUT_INTERACTION_MENU", "INPUT_CHARACTER_WHEEL", "INPUT_SELECT_CHARACTER_FRANKLIN",
+    "INPUT_SWITCH_SHOULDER", "INPUT_QUICK_THROW_AIM", "INPUT_SCOPED_DETONATE", "INPUT_MELEE_ATTACK_LIGHT",
+    "INPUT_MELEE_ATTACK_HEAVY", "INPUT_MELEE_ATTACK_ALTERNATE", "INPUT_MELEE_BLOCK",
+    "INPUT_VEH_MOVE_LR", "INPUT_VEH_MOVE_UD", "INPUT_VEH_SPECIAL", "INPUT_VEH_GUN_LR", "INPUT_VEH_GUN_UD",
+    "INPUT_VEH_AIM", "INPUT_VEH_ATTACK", "INPUT_VEH_ATTACK2", "INPUT_VEH_ACCELERATE", "INPUT_VEH_BRAKE", "INPUT_VEH_DUCK",
+    "INPUT_VEH_HEADLIGHT", "INPUT_VEH_HEADLIGHT_NEXT", "INPUT_VEH_EXIT", "INPUT_VEH_HANDBRAKE", "INPUT_VEH_LOOK_BEHIND",
+    "INPUT_VEH_CIN_CAM", "INPUT_VEH_NEXT_RADIO", "INPUT_VEH_PREV_RADIO", "INPUT_VEH_NEXT_RADIO_TRACK",
+    "INPUT_VEH_PREV_RADIO_TRACK", "INPUT_VEH_RADIO_WHEEL", "INPUT_VEH_HORN", "INPUT_VEH_SELECT_NEXT_WEAPON",
+    "INPUT_VEH_SELECT_PREV_WEAPON", "INPUT_VEH_ROOF", "INPUT_VEH_JUMP", "INPUT_VEH_DROP_PROJECTILE",
+    "INPUT_VEH_PUSHBIKE_PEDAL", "INPUT_VEH_PUSHBIKE_SPRINT", "INPUT_VEH_DRIVE_LOOK", "INPUT_VEH_DRIVE_LOOK2",
+    "INPUT_VEH_CAR_AIM", "INPUT_VEH_BOAT_AIM", "INPUT_VEH_CINEMATIC_UD", "INPUT_VEH_CINEMATIC_LR",
+    "INPUT_RADIO_WHEEL_UD", "INPUT_RADIO_WHEEL_LR", "INPUT_RADIO_WHEEL", "INPUT_NEXT_RADIO", "INPUT_PREV_RADIO",
+    "INPUT_VEH_RADIO", "INPUT_RADIO", "INPUT_VEH_RADIO_NEXT", "INPUT_VEH_RADIO_PREV", "INPUT_VEH_RADIO_OFF",
+    "INPUT_CELLPHONE_UP", "INPUT_CELLPHONE_DOWN", "INPUT_CELLPHONE_LEFT", "INPUT_CELLPHONE_RIGHT",
+    "INPUT_CELLPHONE_SELECT", "INPUT_CELLPHONE_CANCEL", "INPUT_CELLPHONE_OPTION", "INPUT_CELLPHONE_EXTRA_OPTION",
+    "INPUT_CELLPHONE_SCROLL_FORWARD", "INPUT_CELLPHONE_SCROLL_BACKWARD", "INPUT_CELLPHONE_CAMERA_FOCUS_LOCK",
+    "INPUT_CELLPHONE_CAMERA_GRID", "INPUT_CELLPHONE_CAMERA_SELFIE", "INPUT_CELLPHONE_CAMERA_DOF",
+    "INPUT_CELLPHONE_CAMERA_EXPRESSION", "INPUT_PHONE_UP", "INPUT_PHONE_DOWN", "INPUT_PHONE_SELECT", "INPUT_PHONE_CANCEL",
+    "INPUT_PHONE_BACK", "INPUT_PHONE_OPEN", "INPUT_PHONE_CLOSE",
+    "INPUT_FRONTEND_DOWN", "INPUT_FRONTEND_UP", "INPUT_FRONTEND_LEFT", "INPUT_FRONTEND_RIGHT", "INPUT_FRONTEND_RDOWN",
+    "INPUT_FRONTEND_RUP", "INPUT_FRONTEND_RLEFT", "INPUT_FRONTEND_RRIGHT", "INPUT_FRONTEND_AXIS_X",
+    "INPUT_FRONTEND_AXIS_Y", "INPUT_FRONTEND_RIGHT_AXIS_X", "INPUT_FRONTEND_RIGHT_AXIS_Y", "INPUT_FRONTEND_PAUSE",
+    "INPUT_FRONTEND_PAUSE_ALTERNATE", "INPUT_FRONTEND_ACCEPT", "INPUT_FRONTEND_CANCEL", "INPUT_FRONTEND_X",
+    "INPUT_FRONTEND_Y", "INPUT_FRONTEND_LB", "INPUT_FRONTEND_RB", "INPUT_FRONTEND_LT", "INPUT_FRONTEND_RT",
+    "INPUT_FRONTEND_LS", "INPUT_FRONTEND_RS", "INPUT_FRONTEND_LEADERBOARD", "INPUT_FRONTEND_SOCIAL_CLUB",
+    "INPUT_FRONTEND_SELECT", "INPUT_FRONTEND_DELETE", "INPUT_FRONTEND_ENDSCREEN_ACCEPT", "INPUT_FRONTEND_BACK",
+    "INPUT_SCRIPT_LEFT_AXIS_X", "INPUT_SCRIPT_LEFT_AXIS_Y", "INPUT_SCRIPT_RIGHT_AXIS_X", "INPUT_SCRIPT_RIGHT_AXIS_Y",
+    "INPUT_SCRIPT_RUP", "INPUT_SCRIPT_RDOWN", "INPUT_SCRIPT_RLEFT", "INPUT_SCRIPT_RRIGHT", "INPUT_SCRIPT_LB",
+    "INPUT_SCRIPT_RB", "INPUT_SCRIPT_LT", "INPUT_SCRIPT_RT", "INPUT_SCRIPT_LS", "INPUT_SCRIPT_RS",
+    "INPUT_SCRIPT_PAD_UP", "INPUT_SCRIPT_PAD_DOWN", "INPUT_SCRIPT_PAD_LEFT", "INPUT_SCRIPT_PAD_RIGHT",
+    "INPUT_SCRIPT_SELECT", "INPUT_SKIP_CUTSCENE", "INPUT_HUD_QUICK_SELECT", "INPUT_HUD_QUICK_SELECT_NEXT_ITEM",
+    "INPUT_HUD_QUICK_SELECT_PREV_ITEM", "INPUT_WEAPON_WHEEL_NEXT", "INPUT_WEAPON_WHEEL_PREV", "INPUT_WEAPON_WHEEL_UD",
+    "INPUT_WEAPON_WHEEL_LR", "INPUT_QUICK_NAVIGATION", "INPUT_PAUSE", "INPUT_PAUSE_MENU", "INPUT_CANCEL", "INPUT_BACK",
+    "INPUT_ACCEPT", "INPUT_SHOP_CANCEL", "INPUT_SHOP_BACK", "INPUT_MENU_CANCEL", "INPUT_MENU_BACK",
+];
+
+fn control_name(h: u32) -> Option<&'static str> {
+    KNOWN_CONTROL_NAMES.iter().copied().find(|n| joaat(n) == h)
+}
+
+/// The mappings (control hash, source) that are live only while the phone is up, and in no other state seen
+/// (world, car, map, weapon wheel, pause; `LARP_CONTROLS_TRACE=1`): one each on D-pad up, LT and RT. Esc presses
+/// B there instead of opening the pause menu ([`back_context_active`]).
+const BACK_MAPPINGS: [(u32, u32); 3] = [(0x8f87_bfd6, 0x3000), (0x5e2d_66cd, 0x3009), (0x1f65_ae1c, 0x300c)];
+
+static BACK_CONTEXT: AtomicBool = AtomicBool::new(false);
+
+/// A screen of the world that B leaves (the phone) is up: Esc goes back out of it.
+pub(crate) fn back_context_active() -> bool {
+    BACK_CONTEXT.load(Ordering::Acquire)
+}
+
+/// Calls `f(source, control index, active)` for every mapping of the title's source map.
+unsafe fn each_mapping(base: u64, mut f: impl FnMut(u32, u16, bool)) {
+    let hdr = (base as usize + SOURCES_CAP) as *const u8;
+    let groups = (unsafe { hdr.cast::<u32>().read_unaligned() } & 0x0fff_ffff) as usize;
+    let gptr = unsafe { hdr.add(8).cast::<u64>().read_unaligned() };
+    if groups == 0 || groups >= 4096 || !ptr_ok(gptr) {
+        return;
+    }
+    for g in 0..groups {
+        let blk = gptr + (g * 0x790) as u64;
+        for j in 0..16u64 {
+            if unsafe { ((blk + j) as *const u8).read() } >= 0x80 {
+                continue;
+            }
+            let rec = blk + 0x10 + j * 0x78;
+            let key = unsafe { (rec as *const u32).read_unaligned() };
+            for (cnt_off, ptr_off) in [(0x0cu64, 0x10u64), (0x1cu64, 0x20u64)] {
+                let n = unsafe { ((rec + cnt_off) as *const u32).read_unaligned() } as usize;
+                let p = unsafe { ((rec + ptr_off) as *const u64).read_unaligned() };
+                if n == 0 || n > 256 || !ptr_ok(p) {
+                    continue;
+                }
+                for q in 0..n {
+                    let m = unsafe { ((p + (q * 8) as u64) as *const u64).read_unaligned() };
+                    if !ptr_ok(m) {
+                        continue;
+                    }
+                    let ctl = unsafe { ((m + 0x18) as *const u16).read_unaligned() };
+                    let active = unsafe { ((m + 0x41) as *const u8).read() } == 1;
+                    f(key, ctl, active);
+                }
+            }
+        }
+    }
+}
+
+/// Each frame, under the control system's lock: whether a mapping of [`BACK_MAPPINGS`] is live.
+unsafe fn update_back_context(base: u64) {
+    static CTLS: Mutex<(usize, Vec<(u16, u32)>)> = Mutex::new((0, Vec::new()));
+    let Some((count, cptr)) = (unsafe { controls_header(base) }) else { return };
+    let mut ctls = CTLS.lock().unwrap_or_else(|e| e.into_inner());
+    if ctls.0 != count {
+        ctls.1 = (0..count)
+            .filter_map(|i| {
+                let h = unsafe { control_hash(cptr, i) };
+                let src = BACK_MAPPINGS.iter().find(|(bh, _)| *bh == h)?.1;
+                Some((u16::try_from(i).ok()?, src))
+            })
+            .collect();
+        ctls.0 = count;
+    }
+    if ctls.1.is_empty() {
+        return;
+    }
+    let mut live = false;
+    unsafe {
+        each_mapping(base, |key, ctl, active| {
+            live |= active && ctls.1.contains(&(ctl, key & 0xffff));
+        })
+    };
+    if BACK_CONTEXT.swap(live, Ordering::AcqRel) != live {
+        tracing::info!(live, "native actions: a screen that Esc leaves (the phone) is up");
+    }
+}
+
+/// `LARP_CONTROLS_TRACE=1`: the whole source map once it is there (and again when it grows), then which controls
+/// become live or not, twice a second. Names come from [`KNOWN_CONTROL_NAMES`], else the hash.
+unsafe fn trace_controls(base: u64) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var("LARP_CONTROLS_TRACE").is_ok_and(|v| v == "1")) {
+        return;
+    }
+    static STATE: Mutex<(usize, Vec<u32>, u32)> = Mutex::new((0, Vec::new(), 0));
+    let Some((count, cptr)) = (unsafe { controls_header(base) }) else { return };
+    let name = |ctl: u16| -> String {
+        if usize::from(ctl) >= count {
+            return format!("#{ctl}");
+        }
+        let h = unsafe { control_hash(cptr, usize::from(ctl)) };
+        control_name(h).map_or_else(|| format!("{h:#010x}"), str::to_owned)
+    };
+    let mut by_key: std::collections::BTreeMap<u32, Vec<(u16, bool)>> = Default::default();
+    unsafe { each_mapping(base, |key, ctl, active| by_key.entry(key).or_default().push((ctl, active))) };
+    let total: usize = by_key.values().map(Vec::len).sum();
+    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if total > st.0 && st.2 < 8 {
+        st.0 = total;
+        st.2 += 1;
+        tracing::info!(mappings = total, controls = count, "controls: the source map");
+        for (key, list) in &by_key {
+            let names: Vec<String> = list.iter().map(|&(c, a)| format!("{}{}", name(c), if a { "*" } else { "" })).collect();
+            tracing::info!("controls: source {key:#06x}: {}", names.join(", "));
+        }
+    }
+    let mut live: Vec<u32> = by_key
+        .iter()
+        .flat_map(|(key, list)| list.iter().filter(|(_, a)| *a).map(move |&(c, _)| (u32::from(c) << 16) | (key & 0xffff)))
+        .collect();
+    live.sort_unstable();
+    live.dedup();
+    if live != st.1 {
+        let came: Vec<String> = live.iter().filter(|v| !st.1.contains(v)).map(|v| format!("{}@{:#06x}", name((v >> 16) as u16), v & 0xffff)).collect();
+        let went: Vec<String> = st.1.iter().filter(|v| !live.contains(v)).map(|v| format!("{}@{:#06x}", name((v >> 16) as u16), v & 0xffff)).collect();
+        if !came.is_empty() || !went.is_empty() {
+            tracing::info!("controls: live now: + {} | - {}", came.join(", "), went.join(", "));
+        }
+        st.1 = live;
     }
 }
 

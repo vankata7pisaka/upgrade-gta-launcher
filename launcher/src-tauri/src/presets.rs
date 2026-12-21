@@ -102,14 +102,14 @@ impl Tier {
         }
     }
 
-    /// Upgrade GT(a): Medium (an 8 GB card), and so Low, shows 1920x1080 from FSR's lightest mode. Measured on
-    /// an RX 6650 XT in the city at night: from 640x368 (Ultra Performance) 27.6 fps, as 1280x720
-    /// Balanced has (27.5); from 960x544 (Performance) 5.5 and from 1280x720 (Quality) 3.5, where
-    /// the card's memory is 700 MB past the system's budget and goes over PCIe. (All with frame
-    /// generation 2x and textures two levels down.)
+    /// Upgrade GT(a): Medium (an 8 GB card), and so Low, shows 1920x1080 from 736x416 (VRAM Saver, 0.38), the
+    /// render size of 1280x720 Balanced. Measured on an RX 6650 XT in the city: 27.2 fps with ray tracing on and
+    /// no frame generation, where Balanced (1120x624) gave 10.5 because the card's memory went past the
+    /// system's budget and over PCIe; from 640x368 (Ultra Performance) 27.6, from 960x544 (Performance) 5.5 and
+    /// from 1280x720 (Quality) 3.5. (Textures two levels down.)
     pub const fn upscaler_mode(self) -> &'static str {
         match self {
-            Tier::Low | Tier::Medium => "ultra performance",
+            Tier::Low | Tier::Medium => "vram saver",
             Tier::High | Tier::Ultra => "quality",
         }
     }
@@ -277,8 +277,8 @@ mod tests {
         assert_eq!(launch.dstorage_cache_gb, Some(12));
         assert_eq!(launch.resolution, "1920x1080");
         let vals = enforced_settings(Tier::Medium);
-        // Any heavier mode at 1080p ran the card out of memory (3.5 and 5.5 fps).
-        assert_eq!(vals.get("upscaler_mode").map(String::as_str), Some("ultra performance"));
+        // Any heavier mode at 1080p ran the card out of memory (3.5, 5.5 and 10.5 fps).
+        assert_eq!(vals.get("upscaler_mode").map(String::as_str), Some("vram saver"));
         assert_eq!(enforced_settings(Tier::Low).get("upscaler_mode"), vals.get("upscaler_mode"));
         assert_eq!(vals.get("frame_generation").map(String::as_str), Some("off"));
         assert_eq!(vals.get("anti_lag").map(String::as_str), Some("off"));

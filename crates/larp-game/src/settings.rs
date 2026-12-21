@@ -439,7 +439,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_mode",
         page: Page::Picture,
         label: "Upscaler mode",
-        about: "Render size while DLSS or FSR upscales, each side as a part of the output's: native 1.0 (DLAA under DLSS, Native AA under FSR; Series X only, needs the most VRAM), ultra quality 0.77, quality 0.667, balanced 0.58, performance 0.5, ultra performance 0.333, to the nearest multiple of 16 pixels.",
+        about: "Render size while DLSS or FSR upscales, each side as a part of the output's: native 1.0 (DLAA under DLSS, Native AA under FSR; Series X only, needs the most VRAM), ultra quality 0.77, quality 0.667, balanced 0.58, performance 0.5, vram saver 0.38 (Upgrade GT(a): at 1920x1080 the render size of 1280x720 Balanced, 736x416, so an 8 GB card keeps its memory with ray tracing on), ultra performance 0.333, to the nearest multiple of 16 pixels.",
         target: Target::UpscalerScale,
         choices: &[
             c("native", 1.0),
@@ -447,6 +447,7 @@ pub const SETTINGS: &[Setting] = &[
             c("quality", 2.0 / 3.0),
             c("balanced", 0.58),
             c("performance", 0.5),
+            c("vram saver", 0.38),
             c("ultra performance", 1.0 / 3.0),
         ],
         when: When::Reset,

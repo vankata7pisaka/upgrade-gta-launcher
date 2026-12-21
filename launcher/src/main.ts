@@ -117,6 +117,7 @@ const TITLE_CASE: Values = {
   performance: 'Perf',
   'ultra quality': 'Ultra Quality',
   'ultra performance': 'Ultra Perf',
+  'vram saver': 'VRAM Saver (8 GB)',
   '2x': '2×',
   '3x': '3×',
   '4x': '4×',
@@ -1242,7 +1243,7 @@ function dropNativeOnSeriesS(): void {
 
 function renderUpscalerModeSelectHtml(id: string, disabled = false): string {
   const def = definitions.get('upscaler_mode')
-  const choices = choicesFor('upscaler_mode', def?.choices ?? ['native', 'ultra quality', 'quality', 'balanced', 'performance', 'ultra performance'])
+  const choices = choicesFor('upscaler_mode', def?.choices ?? ['native', 'ultra quality', 'quality', 'balanced', 'performance', 'vram saver', 'ultra performance'])
   const current = settingValue('upscaler_mode')
   const opts: [string, string][] = [
     ['default', 'Auto'],

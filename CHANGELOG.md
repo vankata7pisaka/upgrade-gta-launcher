@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.1 — Upgrade GT(a) Launcher: VRAM Saver for 8 GB cards, Esc leaves screens, online player markers and join/leave notices
+
+- **New upscaler mode "VRAM Saver (8 GB)"** (render scale 0.38): at 1920x1080 the game renders 736x416, the render size of 1280x720 Balanced, so an 8 GB card keeps ray tracing within its memory. Measured on an RX 6650 XT in the city, no frame generation: **27.2 fps** at 1080p VRAM Saver vs **10.5 fps** at 1080p Balanced (1120x624), where the card's memory spilled over PCIe. The Medium preset (8 GB cards) now uses it instead of Ultra Performance.
+- **Esc leaves screens (keyboard)**: in the phone and in menus (map, shops, settings) Esc now goes back like the pad's B (R still works); in the world Esc still opens the pause menu. The phone is recognised by the controls the game turns on only while it is up.
+- **Online (Story Co-op)**:
+  - "Player: <name> joined" and "Player: <name> left" show for 5 s on the bottom line of the screen.
+  - Other players are green markers on the minimap and the map, named "(G) Gosheto" with the first letter in front (the game has no letter markers).
+  - Players' name tags no longer float over the pause menu and the map.
+- **Radio**: in a car, D-pad Left (keyboard: Left arrow) is the radio on/off (`INPUT_VEH_RADIO_ON_OFF`); held, it opens the vehicle menu (`INPUT_VEH_OPEN_VEHICLE_MENU`).
+
 ## 1.5.0 — Upgrade GT(a) Launcher: online mode, updates from this repository, caches kept across updates
 
 - **Online mode (Story Co-op 0.9.5)** in the MODS page: host or join, a private password server started and watched by the host's launcher (started again if it stops), the host's save shared with the friend, the same character for both players if wanted, separate cash and two personal car slots each (F8). Your Tailscale address is shown for your friend.

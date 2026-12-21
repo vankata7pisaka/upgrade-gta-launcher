@@ -1758,18 +1758,32 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     let sprint_wanted = ui == UiMode::None && !driving && moving && b.sprint.iter().copied().any(&held);
     let sprint_buttons = lock_sprint().step(sprint_wanted, now, b.sprint_mode);
 
-    Some(eval_pad(
-        b,
-        held,
-        keys,
-        seat,
-        cinematic,
-        radial_wheel,
-        ui,
-        ui_pad,
-        sprint_buttons,
-        m.stick,
-    ))
+    let mut pad = eval_pad(b, held, keys, seat, cinematic, radial_wheel, ui, ui_pad, sprint_buttons, m.stick);
+    let back_screen = ui != UiMode::None || crate::native_actions::back_context_active();
+    pad.buttons = esc_buttons(b, key_held(keys, 0x1B), back_screen, pad.buttons);
+    Some(pad)
+}
+
+/// Upgrade GT(a): what Esc presses while it is held. Bound to the pad's Menu (the default), it opens the pause
+/// menu only in the world; on the title's menus, the map, a shop, the phone and the like it presses B and goes back
+/// out of them, as Esc does on PC. What a press means is decided when it goes down and kept while it is held, so
+/// the pause menu it opens is not left again by the same press. 0 = up, 1 = Menu, 2 = B.
+static ESC_PRESS: AtomicU8 = AtomicU8::new(0);
+
+fn esc_buttons(b: &Bindings, esc_held: bool, back_screen: bool, buttons: u32) -> u32 {
+    if !b.buttons.iter().any(|&(vk, bit)| vk == 0x1B && bit == MENU) {
+        return buttons;
+    }
+    if !esc_held {
+        ESC_PRESS.store(0, Relaxed);
+        return buttons;
+    }
+    let mut press = ESC_PRESS.load(Relaxed);
+    if press == 0 {
+        press = if back_screen { 2 } else { 1 };
+        ESC_PRESS.store(press, Relaxed);
+    }
+    if press == 2 { (buttons & !MENU) | B } else { buttons }
 }
 
 
@@ -2004,6 +2018,18 @@ mod tests {
              Focus = CapsLock, Mouse4\n",
         )
         .expect("stock bindings parse")
+    }
+
+    #[test]
+    fn esc_backs_out_of_screens_and_pauses_in_the_world() {
+        let b = parse(DEFAULT_BINDINGS_INI).unwrap();
+        ESC_PRESS.store(0, Relaxed);
+        assert_eq!(esc_buttons(&b, true, false, MENU), MENU, "in the world Esc opens the pause menu");
+        assert_eq!(esc_buttons(&b, true, true, MENU), MENU, "the press that opened it keeps opening it");
+        assert_eq!(esc_buttons(&b, false, true, 0), 0);
+        assert_eq!(esc_buttons(&b, true, true, MENU), B, "on a screen Esc goes back");
+        assert_eq!(esc_buttons(&b, true, false, MENU), B, "decided when pressed");
+        assert_eq!(esc_buttons(&b, false, false, 0), 0);
     }
 
     #[test]
