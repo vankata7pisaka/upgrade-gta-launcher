@@ -72,7 +72,7 @@ pub(crate) struct HostHeap {
     /// slot, for shaders that pick a buffer by an index they compute
     /// (`larp_shader::emit::SLOT_STRIDES`): an upload buffer of
     /// `SLOT_STRIDES_COUNT` dwords, its GPU address and its mapping.
-    strides: Option<(ID3D12Resource, u64, usize)>,
+    strides: Option<(ID3D12Resource, u64, usize, Option<std::sync::Arc<crate::twintable::Table>>)>,
     /// View heaps: the bytes (0, 4, 8 or 12) by which the raw buffer view
     /// at each host slot begins before the console's view it was made from
     /// (`larp_shader::emit::SLOT_SHIFTS`; 0 for any other view), written
@@ -453,18 +453,21 @@ impl HostHeap {
                         None => host.upload_buffer(crate::hostmem::Pool::Bind, bytes)?,
                     };
                     // SAFETY: the buffer's whole mapping; a live buffer.
-                    let gpu = unsafe {
-                        std::ptr::write_bytes(data, 0, bytes as usize);
-                        buffer.GetGPUVirtualAddress()
-                    };
+                    unsafe { std::ptr::write_bytes(data, 0, bytes as usize) };
                     crate::host::name(&buffer, || what.to_owned());
-                    Some((buffer, gpu, data as usize))
+                    // The CPU's side of a table on the card, where the CPU
+                    // cannot map the card's memory: shaders are given that.
+                    let twin = crate::twintable::Table::over(host, &buffer, (bytes / 4) as usize);
+                    let read = twin.as_ref().map_or(buffer, |t| t.card().clone());
+                    // SAFETY: a live buffer.
+                    let gpu = unsafe { read.GetGPUVirtualAddress() };
+                    Some((read, gpu, data as usize, twin))
                 })
                 .flatten()
         };
         let strides = table("element strides by view heap slot");
         let shifts = table("raw view shifts by view heap slot")
-            .map(|(buffer, gpu, data)| (gpu, std::sync::Arc::new(Shifts::new(buffer, data as *mut u32))));
+            .map(|(buffer, gpu, data, twin)| (gpu, std::sync::Arc::new(Shifts::new(buffer, data as *mut u32, twin))));
         // A view heap: [0, count) the title's, `title_null` null, the single
         // slots, the staged views, null to the end.
         let (dynamic, dynamic_base) = if sampler {
@@ -1500,13 +1503,16 @@ impl HostHeap {
             (None, Some(View::Constant(..))) => larp_shader::emit::SLOT_STRIDE_CBV,
             _ => 0,
         };
-        if let Some((_, _, data)) = &self.strides
+        if let Some((_, _, data, twin)) = &self.strides
             && index < larp_shader::emit::SLOT_STRIDES_COUNT
         {
             if self.mirror.as_ref().is_none_or(|m| m.stride_changes(index, stride_val)) {
                 // SAFETY: inside the mapping; shaders read it while we write (a
                 // dword, either value is one the slot had).
                 unsafe { (*data as *mut u32).add(index as usize).write_volatile(stride_val) };
+                if let Some(twin) = twin {
+                    twin.wrote(index as usize);
+                }
             }
         }
         if stride.is_none() && self.mirror.as_ref().is_some_and(|m| !m.is_buffer(index)) {
@@ -2610,6 +2616,8 @@ pub(crate) struct Shifts<B = ID3D12Resource> {
     /// long as any `Arc<Shifts>` (including `stage::REGION`) exists (larp #5488).
     buffer: B,
     card: *mut u32,
+    /// `card` is the CPU's side of this table: told what is written.
+    twin: Option<std::sync::Arc<crate::twintable::Table>>,
     /// The shift each dword holds (0, 4, 8 or 12: `raw_window`).
     held: Box<[std::sync::atomic::AtomicU8]>,
 }
@@ -2627,9 +2635,9 @@ static SHIFTS_SET: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomi
 impl<B> Shifts<B> {
     /// Over the table mapped at `card`, kept alive by `buffer`:
     /// `SLOT_STRIDES_COUNT` dwords of zero.
-    fn new(buffer: B, card: *mut u32) -> Self {
+    fn new(buffer: B, card: *mut u32, twin: Option<std::sync::Arc<crate::twintable::Table>>) -> Self {
         let held = (0..larp_shader::emit::SLOT_STRIDES_COUNT).map(|_| std::sync::atomic::AtomicU8::new(0)).collect();
-        Self { buffer, card, held }
+        Self { buffer, card, twin, held }
     }
 }
 
@@ -2654,6 +2662,9 @@ pub(super) fn write_shift<B>(shifts: Option<&Shifts<B>>, index: u32, shift: u32)
     // dword, written with the slot's descriptor, which they read at the
     // same time likewise).
     unsafe { shifts.card.add(index as usize).write_volatile(shift) };
+    if let Some(twin) = &shifts.twin {
+        twin.wrote(index as usize);
+    }
 }
 
 /// The report's line (diagnostics builds).

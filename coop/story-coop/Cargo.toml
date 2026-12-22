@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.9.5"           # Story Co-op 0.9.5 (Multi-Runtime; based on ReVIved 0.0.91)
+version = "0.10.0"          # Upgrade GT(a): Story Co-op 0.9.5 (based on ReVIved 0.0.91) plus shared car damage
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false

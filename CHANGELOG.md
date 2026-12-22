@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.5.2 — Upgrade GT(a) Launcher: dark bands fixed, online mode 0.10.0, 1080p profiles
+
+- **Fix: dark bands over the whole picture.** The launcher fetched whatever replacement shaders VODKA had published last before every Play; since v0.9.0 those belong to VODKA's own newer executable, and with ours every second row of 16 pixels lost its sunlight. The launcher, `play.ps1` and `get-runtimes.ps1` now keep to the pack this build was tested with (v0.8.1) and put it back if another one is there.
+- **Online mode 0.10.0 (both players need it)**:
+  - **Less delay between players**: a game that hangs for a moment now and then no longer makes everything late. In the simulated session of two games at 25 and 19 fps with hitches: 65 and 62 ms instead of 232 and 280 ms.
+  - **Damage to another player's car is real**: shot at or blown up by one player, the car now takes the same damage in the game of the player who sits in it (burst tyres, windows, engine, explosion), and a car that blows up for its own player blows up for the others.
+  - **One story**: as long as somebody else is the Story Host, your game starts no story missions of its own (F8 → Story Co-op → "Only the Story Host starts missions"); a mission of your own that already runs is left alone, and you are no longer moved out of it.
+  - **The mission's markers reach the friend's map**: they were never sent, as the mod looked for a mark this version of the game doesn't set.
+- Python files formatted with Black (the "Lint" check).
+- **1080p profiles** next to the resolution: "Native 1080p" (1:1, no upscaler), "Native + FG" (1:1 through FSR Native AA, with FSR frame generation) and "1080p 60" (FSR Quality with frame generation). Measured on an RX 6650 XT + Ryzen 5 5500 in the city, camera still: 43.4 ms, 46.1 ms (43 fps shown) and 35.4 ms a frame (56 fps shown); native was 54 ms. With the RAM at 3600 instead of 2133 and no recording programs open: 39.8, 43.9 and 31.4 ms, and "1080p 60" holds its 30 fps cap (60 shown) on foot.
+- **Native render scale on Series S with FSR** at 1920x1080: the interface gets a depth buffer of its own, so the game no longer asserts, and frame generation has the upscaler dispatch it needs.
+- **Shader tables in video memory without Resizable BAR**: descriptor tables, element strides and the title-memory directory are read from the card instead of over PCIe (`LARP_SCRATCH_TWINS=0` turns it off).
+- The memory options of the native profile now also apply to FSR at 1080p on a Series S profile (RX 6650 XT).
+- `LARP_CARD_TIMES=all` lists every pass; `LARP_SETTINGS_SCRIPT` plays settings from a file and measures each step.
+
 ## 1.5.1 — Upgrade GT(a) Launcher: VRAM Saver for 8 GB cards, Esc leaves screens, online player markers and join/leave notices
 
 - **New upscaler mode "VRAM Saver (8 GB)"** (render scale 0.38): at 1920x1080 the game renders 736x416, the render size of 1280x720 Balanced, so an 8 GB card keeps ray tracing within its memory. Measured on an RX 6650 XT in the city, no frame generation: **27.2 fps** at 1080p VRAM Saver vs **10.5 fps** at 1080p Balanced (1120x624), where the card's memory spilled over PCIe. The Medium preset (8 GB cards) now uses it instead of Ultra Performance.

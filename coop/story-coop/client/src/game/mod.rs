@@ -126,6 +126,21 @@ pub static MISSION_STATE_IN: std::sync::Mutex<Option<(u8, u8, f32, f32, String)>
 /// it, 0 = the server).
 pub static STORY_OUT: std::sync::Mutex<Vec<Story>> = std::sync::Mutex::new(Vec::new());
 pub static STORY_IN: std::sync::Mutex<Vec<(u8, Story)>> = std::sync::Mutex::new(Vec::new());
+
+/// Upgrade GT(a): who came and went ("Player: Gosheto joined"), for the line at the bottom of the screen (the
+/// objective line, while the game has nothing of its own there: `together::words`). At most 16 wait.
+pub static NOTICES: std::sync::Mutex<std::collections::VecDeque<String>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// Puts `text` in [`NOTICES`].
+pub fn notice(text: String) {
+    if let Ok(mut q) = NOTICES.lock() {
+        if q.len() == 16 {
+            q.pop_front();
+        }
+        q.push_back(text);
+    }
+}
 /// Most waiting for a game that is loading. Doors are the only ones there can be many of.
 const MAX_STORY_INBOX: usize = 256;
 

@@ -63,6 +63,9 @@ const SECTION: u64 = crate::pieces::LARGE;
 struct Memory {
     /// Buffer, its mapping, its GPU address.
     directory: (ID3D12Resource, *mut u32, u64),
+    /// The directory's side on the card where the CPU cannot map it: what
+    /// `directory` then names is this one's, its mapping the upload buffer's.
+    twin: Option<std::sync::Arc<crate::twintable::Table>>,
     /// What the CPU wrote to the directory, two dwords a page: read here,
     /// not through the mapping (shaders never write the directory, and a
     /// directory in the card's memory is slow to read from the CPU).
@@ -175,6 +178,7 @@ impl Memory {
         // there: every access of a shader that walks a structure reads it
         // first, and the next node's address waits for the read. In the
         // PC's memory each was a trip over the bus.
+        let mut twin = None;
         let directory = match host.card_mapped_buffer(crate::hostmem::Pool::Bind, dwords * 4) {
             Some((buffer, data)) => {
                 crate::host::name(&buffer, || "title memory by address: directory, in the card's memory".into());
@@ -189,7 +193,13 @@ impl Memory {
                 tracing::debug!(
                     "title memory by address: the host maps no buffer in the card's memory; the directory is in the PC's"
                 );
-                make(dwords, "directory")?
+                let (buffer, data, gpu) = make(dwords, "directory")?;
+                twin = crate::twintable::Table::over(host, &buffer, dwords as usize);
+                match &twin {
+                    // SAFETY: a live buffer.
+                    Some(t) => (t.card().clone(), data, unsafe { t.card().GetGPUVirtualAddress() }),
+                    None => (buffer, data, gpu),
+                }
             }
         };
         #[cfg(feature = "diagnostics")]
@@ -205,6 +215,7 @@ impl Memory {
         let faults = make(fault_dwords, "faults")?;
         Some(Memory {
             directory,
+            twin,
             entries: vec![0; dwords as usize],
             faults,
             copies: Vec::new(),
@@ -345,6 +356,10 @@ impl Memory {
             std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
             entry.write_volatile(n);
         }
+        if let Some(twin) = &self.twin {
+            // (Both dwords of an entry are in one block.)
+            twin.wrote(at);
+        }
     }
 
     /// Empties directory entry `page`: the number first, so that a shader
@@ -359,6 +374,9 @@ impl Memory {
             entry.write_volatile(0);
             std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
             entry.add(1).write_volatile(0);
+        }
+        if let Some(twin) = &self.twin {
+            twin.wrote(at);
         }
     }
 

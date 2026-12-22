@@ -169,6 +169,8 @@ struct Case {
     /// Frames a second of the host's and the friend's game, each up to 15 % early or late: nothing in a game moves
     /// between two. 0: it moves all the time, and is drawn at every tick.
     fps: (u64, u64),
+    /// One frame in this many of either game takes two to seven times as long (0: none), as when a city streams in.
+    rough: u64,
 }
 
 /// The frames of a game.
@@ -181,11 +183,12 @@ struct Frames {
 
 impl Frames {
     /// Whether a new one is made now.
-    fn step(&mut self, now: u64, fps: u64, seed: &mut u64) -> bool {
+    fn step(&mut self, now: u64, fps: u64, rough: u64, seed: &mut u64) -> bool {
         if now < self.next {
             return false;
         }
-        let period = 1_000_000 / fps;
+        let long = if rough > 0 && random(seed, rough) == 0 { 2 + random(seed, 6) } else { 1 };
+        let period = 1_000_000 / fps * long;
         (self.at, self.next) = (now, now + period * 85 / 100 + random(seed, period * 30 / 100));
         true
     }
@@ -302,8 +305,8 @@ fn run_once(case: Case, seed: u64) -> Quality {
         let hitching = case.hitch > 0 && now % 4_000_000 < case.hitch && now > 4_000_000;
         // What the host's game shows at this moment was so when its newest frame was made.
         let framed = case.fps.0 > 0;
-        let host_frame = framed && !hitching && made[0].step(now, case.fps.0, &mut seed);
-        let friend_frame = framed && made[1].step(now, case.fps.1, &mut seed);
+        let host_frame = framed && !hitching && made[0].step(now, case.fps.0, case.rough, &mut seed);
+        let friend_frame = framed && made[1].step(now, case.fps.1, case.rough, &mut seed);
         let shown = if framed { made[0].at } else { now };
         let (pos, vel, h) = road.at(shown);
         let (lpos, lvel, lh) = road.at(shown + (GAP_S * 1e6) as u64);
@@ -465,7 +468,7 @@ fn track_dry(t: &Track, render: u64) -> bool {
 /// One test, as the delay the host's world is drawn with is one value per process.
 #[test]
 fn the_hosts_world_is_drawn_soon_and_smoothly() {
-    let base = Case { name: "", lag: (4_000, 3_000), loss: 0, hitch: 0, spike: 0, steady: false, fps: (0, 0) };
+    let base = Case { name: "", lag: (4_000, 3_000), loss: 0, hitch: 0, spike: 0, steady: false, fps: (0, 0), rough: 0 };
     let framed = Case { steady: true, fps: (34, 25), ..base };
     let cases = [
         Case { name: "like the recorded session (9 ms)", ..base },
@@ -480,6 +483,9 @@ fn the_hosts_world_is_drawn_soon_and_smoothly() {
         Case { name: "9 ms, games at 60 fps", fps: (60, 60), ..framed },
         Case { name: "5% lost, games at 34 and 25 fps", lag: (25_000, 30_000), loss: 20, ..framed },
         Case { name: "10% lost, games at 34 and 25 fps", lag: (15_000, 10_000), loss: 10, ..framed },
+        // The session of 22.12.2026: 24.6 and 19.3 frames a second, a ping of 46 ms, and both drawn 250 to 350 ms late.
+        Case { name: "25 and 19 fps, 1 frame in 12 long", lag: (14_000, 18_000), fps: (25, 19), rough: 12, ..framed },
+        Case { name: "25 and 19 fps, 1 in 25, 1% lost", lag: (14_000, 18_000), loss: 100, fps: (25, 19), rough: 25, ..framed },
     ];
     println!("{:<34} {:>8} {:>6} {:>8} {:>8} {:>8} {:>8} {:>7} {:>6} {:>9} {:>9}", "", "delay", "dry", "car off", "traffic", "gap off", "shake", "kB/s", "pkt/s", "friend", "off");
     let mut all = Vec::new();

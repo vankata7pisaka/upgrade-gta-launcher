@@ -432,6 +432,7 @@ impl Session {
                 if Some(id) != self.player_id && self.names.insert(id, name.clone()).is_none() {
                     if self.join_alerts.len() == 16 { self.join_alerts.remove(0); }
                     self.join_alerts.push(format!("{name} connected  |  {}/16 players", self.names.len() + 1));
+                    crate::game::notice(format!("Player: {name} joined"));
                 }
                 Some(line)
             }
@@ -479,7 +480,13 @@ impl Session {
                         *m = None;
                     }
                 }
-                Some(format!("#{id} {:?} left", self.names.remove(&id).unwrap_or_default()))
+                let name = self.names.remove(&id).unwrap_or_default();
+                if !name.is_empty() && Some(id) != self.player_id {
+                    if self.join_alerts.len() == 16 { self.join_alerts.remove(0); }
+                    self.join_alerts.push(format!("{name} left  |  {}/16 players", self.names.len() + 1));
+                    crate::game::notice(format!("Player: {name} left"));
+                }
+                Some(format!("#{id} {name:?} left"))
             }
             FromNet::Event(Event::PvpState { id, flags, team }) => {
                 if let Ok(mut m) = crate::game::PVP_IN.lock() {

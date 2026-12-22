@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 
 use revived_net::proto::{
     ambient_flags, coop_flags, coop_role, mission_flags, AmbientEntity, AmbientKind, Door, Event, Mark, Packet, PlayerState, Radio,
-    Scene, Story,
+    CarHit, Scene, Story,
 };
 use revived_net::{ClientConfig, ClientLink, LinkEvent};
 use revived_server::{Config, Server, TICK_US};
@@ -669,6 +669,21 @@ fn only_the_story_host_tells_the_story_and_a_late_friend_hears_it() {
     clients[1].0.send_event(Event::Story { id: 0, what: marks.clone() });
     let got = story_of(&play(&mut srv, &mut clients, 100, 10), 0);
     assert_eq!(got, vec![(2, marks)]);
+}
+
+/// Upgrade GT(a): what a player did to another's car reaches that player, whoever hosts; about nobody's car, nothing goes out.
+#[test]
+fn a_hit_on_a_players_car_reaches_them() {
+    let mut srv = coop_server();
+    let mut clients = vec![(ClientLink::new(ccfg("Host")), addr(5001)), (ClientLink::new(ccfg("Friend")), addr(5002))];
+    play(&mut srv, &mut clients, 0, 20);
+    let hit = |car: u8| Story::CarHit(CarHit { car, model: 0xB8A9_CFAD, tyres: 3, body: 90, boom: true, ..Default::default() });
+    clients[1].0.send_event(Event::Story { id: 0, what: hit(1) });
+    clients[1].0.send_event(Event::Story { id: 0, what: hit(9) });
+    assert_eq!(story_of(&play(&mut srv, &mut clients, 20, 15), 0), vec![(2, hit(1))]);
+    // Their own car blew up.
+    clients[0].0.send_event(Event::Story { id: 0, what: hit(1) });
+    assert_eq!(story_of(&play(&mut srv, &mut clients, 35, 15), 1), vec![(1, hit(1))]);
 }
 
 /// The Story Host leaves in the middle of a cutscene: the friend isn't left in it.

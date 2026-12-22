@@ -876,6 +876,8 @@ pub(crate) fn report() {
     let frames = FRAMES.swap(0, Ordering::Relaxed).max(1) as f64;
     let mut all: Vec<(f64, f64, f64, String)> = Vec::new();
     let mut queues = [(0.0, 0); 2];
+    // The queues' sums by [`class`].
+    let mut kinds = [0.0f64; 4];
     // The draws again by the program of their last stage: one pixel
     // program is in many pipelines, each too light for the forty.
     let mut last_stage: std::collections::HashMap<String, f64> = Default::default();
@@ -894,6 +896,7 @@ pub(crate) fn report() {
         queues[queue] = (sums.values().map(|s| ms(s.ticks)).sum::<f64>() / frames, sums.len());
         let tag = ["", " (compute queue)"][queue];
         for (name, s) in &sums {
+            kinds[class(name)] += ms(s.ticks) / frames;
             if let Some(programs) = name.strip_prefix(DRAWS) {
                 let last = programs.rsplit(" + ").next().unwrap_or(programs);
                 *last_stage.entry(last.to_owned()).or_default() += ms(s.ticks) / frames;
@@ -946,7 +949,7 @@ pub(crate) fn report() {
     }
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
     let heaviest: Vec<String> =
-        all.iter().take(40).map(|(ms, n, longest, name)| format!("{name} {ms:.3} ({n:.1}, {longest:.3})")).collect();
+        all.iter().take(listed()).map(|(ms, n, longest, name)| format!("{name} {ms:.3} ({n:.1}, {longest:.3})")).collect();
     let mut last_stage: Vec<(String, f64)> = last_stage.into_iter().collect();
     last_stage.sort_by(|a, b| b.1.total_cmp(&a.1));
     let draws: Vec<String> = last_stage.iter().take(30).map(|(name, ms)| format!("{name} {ms:.3}")).collect();
@@ -964,6 +967,14 @@ pub(crate) fn report() {
         last_stage.len(),
         draws.join("; ")
     );
+    tracing::info!(
+        "the card's time by kind (LARP_CARD_TIMES), per frame over {frames:.0} frames: dispatches {:.2} ms, draws {:.2} ms, the layer's own \
+         work {:.2} ms, the rest {:.2} ms",
+        kinds[0],
+        kinds[1],
+        kinds[2],
+        kinds[3]
+    );
     crate::framewaits::report(frames);
     crate::tablefill::report(frames);
     crate::descriptor::stage::ways::report(frames);
@@ -973,6 +984,20 @@ pub(crate) fn report() {
              waits put on their queue ahead of them: {}",
             stood.join("; ")
         );
+    }
+}
+
+/// Which of a report's four sums a stretch's time goes to: dispatches, draws,
+/// the layer's own work, the rest (the starts of lists).
+fn class(name: &str) -> usize {
+    if name.starts_with(DRAWS) {
+        1
+    } else if name.starts_with("layer: ") {
+        2
+    } else if name == START {
+        3
+    } else {
+        0
     }
 }
 
@@ -993,6 +1018,12 @@ pub(crate) fn pipeline(p: &crate::pipeline::host::HostPipeline) -> Cow<'static, 
         };
         Box::leak(text.into_boxed_str())
     }))
+}
+
+/// How many kinds the report names: the 40 heaviest, or every one with
+/// `LARP_CARD_TIMES=all`.
+fn listed() -> usize {
+    if std::env::var("LARP_CARD_TIMES").is_ok_and(|v| v.eq_ignore_ascii_case("all")) { usize::MAX } else { 40 }
 }
 
 /// A program's name in a mark: the name the names file gives its hash

@@ -1299,7 +1299,7 @@ impl Menu {
                 let prev = crate::game::COOP_LOCK_MISSIONS.load(std::sync::atomic::Ordering::Relaxed);
                 let next = !prev;
                 crate::game::COOP_LOCK_MISSIONS.store(next, std::sync::atomic::Ordering::Relaxed);
-                Some(format!("Lock mission markers while roaming {}", if next { "on" } else { "off" }))
+                Some(format!("Only the Story Host starts missions: {}", if next { "on" } else { "off" }))
             }
             Op::CoopSaveNow => {
                 crate::game::COOP_SAVE_NOW_REQ.store(true, std::sync::atomic::Ordering::Release);
@@ -1391,7 +1391,7 @@ impl Menu {
                         row("Reunite with Partner", Kind::Act, "", "Teleport next to your partner, or hop straight into their vehicle.", Op::CoopReunite),
                         row("Pass Story Host to Partner", Kind::Act, "", "For Lucia/Jason-only missions: saves & hands Story Host to your partner so they lead natively!", Op::CoopPassHost),
                         row("Stealth Wingman (Solo Stealth)", Kind::Toggle(stealth), "", "Ghost your body on Host during solo stealth missions so guards ignore you while you tag along.", Op::CoopStealth),
-                        row("Lock mission markers while roaming", Kind::Toggle(lock_missions), "", "Prevents accidental story mission starts while roaming during Host's mission (turn off if a store robbery needs it).", Op::CoopLockMissions),
+                        row("Only the Story Host starts missions", Kind::Toggle(lock_missions), "", "Two missions at once fail each other: the Partner's game starts none of its own (turn off if a store robbery needs it).", Op::CoopLockMissions),
                         row("Swap Jason / Lucia", Kind::Act, "", "Quickly swap Jason <-> Lucia roles (/swap).", Op::CoopSwap),
                         row("Sync Shared Save Now", Kind::Act, "", "Story Host: upload current save now. Partner: download latest revision.", Op::CoopSaveNow),
                         row("Watch the host's cutscenes", Kind::Toggle(crate::game::COOP_SHARED_SCENES.load(std::sync::atomic::Ordering::Relaxed)), "", "Partner: mission cutscenes play on your screen too while you are near the host. Turn off if one makes your game stop.", Op::CoopSharedScenes),

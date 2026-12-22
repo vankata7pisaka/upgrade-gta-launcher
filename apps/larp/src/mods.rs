@@ -183,14 +183,21 @@ fn mod_dirs() -> Vec<PathBuf> {
 /// 3440x1440. `game_dir` is the title's folder (its version check).
 pub fn start_ultrawide(game_dir: Option<&Path>) {
     let toggled = std::env::var("LARP_ULTRAWIDE").is_ok_and(|v| v.trim() == "1");
+    // The title normally renders at 2/3 even with host upscalers disabled.
+    // At 1:1, the 4K HUD needs a separate depth buffer. Supply the explicit
+    // resolution to the existing HUD layout code even though 1080p is listed.
+    let native = !toggled && std::env::var("LARP_NATIVE_RENDER").is_ok_and(|v| v.trim() == "1")
+        && std::env::var("LARP_RESOLUTION").is_ok_and(|v| v.trim() == "1920x1080")
+        && std::env::var("LARP_UPSCALER").is_ok_and(|v| ["off", "fsr"].iter().any(|u| v.trim().eq_ignore_ascii_case(u)));
     let custom = unlisted_resolution();
-    if !toggled && custom.is_none() {
+    if !toggled && custom.is_none() && !native {
         return;
     }
     let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("ultrawide"))) else {
         return;
     };
-    let started = larp_ultrawide::start_hosted(dir, game_dir.map(Path::to_path_buf), toggled, custom);
+    let size = custom.or(native.then_some((1920, 1080)));
+    let started = larp_ultrawide::start_hosted(dir, game_dir.map(Path::to_path_buf), toggled, size, native);
     if let Some((w, h)) = run_output(&started, custom) {
         larp_hle::settings::fix_output(w, h);
     }
@@ -205,6 +212,14 @@ pub fn start_ultrawide(game_dir: Option<&Path>) {
         }
     }
     let res = started.res.map_or("the title's own".to_string(), |(w, h)| format!("{w}x{h}"));
+    if native {
+        // With FSR as the anti-aliasing at 1:1 (what frame generation takes its
+        // depth and motion from): the separate HUD depth is what the title
+        // missed at a native size on a Series S.
+        larp_gpu::dlss::allow_native_on_series_s();
+        eprintln!("Native render requested: {res} at 1:1, separate HUD depth, host upscalers disabled");
+        return;
+    }
     tracing::info!(res = %res, patching = started.patching, toggled, custom = custom.is_some(), "ultrawide on");
     match custom {
         Some(_) if toggled => eprintln!(

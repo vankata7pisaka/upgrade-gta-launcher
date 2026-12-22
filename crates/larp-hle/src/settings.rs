@@ -24,6 +24,7 @@
 
 mod file;
 mod menu;
+mod script;
 mod zh;
 
 use std::path::{Path, PathBuf};
@@ -494,6 +495,7 @@ pub fn load(path: PathBuf) {
         live: false,
         applied: false,
     });
+    script::start();
 }
 
 /// The output size this run asks for (the environment's); `None` where the

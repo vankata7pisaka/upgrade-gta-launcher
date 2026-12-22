@@ -77,7 +77,14 @@ pub fn frame(game: &mut MockGame, new: bool, at: u64) -> bool {
 /// 0.7.0 drew everything 20 ms later than this, no nearer to where it was.
 pub fn check(all: &[Quality]) {
     let most = [40.0, 95.0, 60.0, 95.0, 40.0, 95.0, 45.0, 90.0, 60.0, 40.0, 80.0, 60.0];
-    assert_eq!(all.len(), most.len());
+    // Games that hang for a moment again and again, as on 22.12.2026: 232 and 177 ms late, the friend 280 and 165 ms,
+    // when 3 waits in 128 were passed over.
+    let (all, rough) = all.split_at(most.len());
+    assert_eq!(rough.len(), 2);
+    for q in rough {
+        assert!(q.delay_ms < 100.0 && q.friend_ms < 100.0, "{q:?}");
+        assert!(q.car_off_m < 0.8 && q.traffic_off_m < 0.8 && q.friend_off_m < 0.25 && q.shake < 0.6, "{q:?}");
+    }
     for (q, delay) in all.iter().zip(most) {
         assert!(q.delay_ms < delay && q.friend_ms < delay, "{q:?}");
         assert!(q.car_off_m < 0.3 && q.traffic_off_m < 0.2 && q.gap_off_m < 0.22, "{q:?}");

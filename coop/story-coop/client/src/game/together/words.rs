@@ -8,6 +8,8 @@ use super::*;
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// How long the line stays up here each time the host's comes up.
 const SHOW_MS: u32 = 8000;
+/// Upgrade GT(a): how long a notice of who came or went (`crate::game::NOTICES`) stays on the line.
+const NOTICE_MS: u32 = 5000;
 
 #[derive(Default)]
 pub(super) struct Words {
@@ -17,6 +19,32 @@ pub(super) struct Words {
     /// As the friend: what the line should say, whether it is still to be shown, and what we wrote there.
     want: Option<(String, bool)>,
     ours: Option<String>,
+    /// Upgrade GT(a): the notice on the line now, and since when.
+    notice: Option<(String, Instant)>,
+}
+
+/// What to do about a notice of who came or went. `there`: what the line says now; `on`: the notice we wrote and how
+/// long it has been up; `waiting`: whether another waits; `busy`: whether the objective is the friend's to write.
+#[derive(Debug, PartialEq)]
+enum Notice {
+    /// The line is the objective's: leave it.
+    Pass,
+    /// Our notice is up: leave the line alone for now.
+    Hold,
+    /// Our notice's time is over: clear it.
+    Clear,
+    /// The line is free: write the next notice.
+    Write,
+}
+
+fn notice_step(there: &str, on: Option<(&str, Duration)>, waiting: bool, busy: bool) -> Notice {
+    match on {
+        Some((text, _)) if there != text => Notice::Pass, // the game (or the host's words) took the line
+        Some((_, up)) if up >= Duration::from_millis(u64::from(NOTICE_MS)) => Notice::Clear,
+        Some(_) => Notice::Hold,
+        None if waiting && there.is_empty() && !busy => Notice::Write,
+        None => Notice::Pass,
+    }
 }
 
 /// What to do about the friend's line.
@@ -82,7 +110,8 @@ impl Words {
         if !hosting {
             self.told = None; // a new session, or the host's turn again: all of it is news
         }
-        if !hosting && self.want.is_none() {
+        let waiting = crate::game::NOTICES.lock().is_ok_and(|q| !q.is_empty());
+        if !hosting && self.want.is_none() && self.notice.is_none() && !waiting {
             return;
         }
         let lock = viper_rt::link::game_addr(sites::SCRIPT_LOCK_DATA as u32);
@@ -90,7 +119,33 @@ impl Words {
         // the lock those take, on the thread that runs this game's own logic.
         unsafe {
             call!(sites::SCRIPT_LOCK, fn(usize), lock);
-            if let Some((owner, there, shown)) = read_line() {
+            let line = read_line();
+            let mut held = false;
+            if let Some((owner, there, _)) = &line {
+                let on = self.notice.as_ref().map(|(t, at)| (t.as_str(), at.elapsed()));
+                let busy = self.ours.is_some() || self.want.as_ref().is_some_and(|w| !w.0.is_empty());
+                match notice_step(there, on, waiting, busy) {
+                    Notice::Pass => self.notice = None,
+                    Notice::Hold => held = true,
+                    Notice::Clear => {
+                        call!(sites::OBJECTIVE_CLEAR, fn(usize), *owner);
+                        self.notice = None;
+                        held = true;
+                    }
+                    Notice::Write => {
+                        let next = crate::game::NOTICES.lock().ok().and_then(|mut q| q.pop_front());
+                        if let Some(text) = next.map(|t| fit(&t, sites::OBJECTIVE_WORDS_LEN - 1)) {
+                            let mut c: Vec<u8> = text.bytes().collect();
+                            c.push(0);
+                            call!(sites::OBJECTIVE_SET, fn(usize, *const u8), *owner, c.as_ptr());
+                            call!(sites::OBJECTIVE_SHOW, fn(usize, u32), *owner, NOTICE_MS);
+                            self.notice = Some((text, Instant::now()));
+                            held = true;
+                        }
+                    }
+                }
+            }
+            if let Some((owner, there, shown)) = line.filter(|_| !held) {
                 if let Some(old) = self.ours.take_if(|_| hosting) {
                     // The host's turn is ours now: what the last host's mission said is no objective of this game's. (Left
                     // there, it was told back to them as one.)
@@ -142,6 +197,19 @@ mod tests {
 
     fn want(text: &str, show: bool) -> (String, bool) {
         (text.into(), show)
+    }
+
+    #[test]
+    fn a_notice_takes_only_a_free_line_and_leaves_it_after_its_time() {
+        let up = Duration::from_millis(1000);
+        let over = Duration::from_millis(u64::from(NOTICE_MS));
+        assert_eq!(notice_step("", None, true, false), Notice::Write);
+        assert_eq!(notice_step("Go to the boat.", None, true, false), Notice::Pass, "the game's objective stays");
+        assert_eq!(notice_step("", None, true, true), Notice::Pass, "the host's words come first");
+        assert_eq!(notice_step("", None, false, false), Notice::Pass);
+        assert_eq!(notice_step("Player: G joined", Some(("Player: G joined", up)), true, false), Notice::Hold);
+        assert_eq!(notice_step("Player: G joined", Some(("Player: G joined", over)), false, false), Notice::Clear);
+        assert_eq!(notice_step("Go to the boat.", Some(("Player: G joined", up)), false, false), Notice::Pass);
     }
 
     #[test]

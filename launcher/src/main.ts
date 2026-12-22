@@ -602,6 +602,9 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   const fgOff = fg === 'default' || fg === 'off'
   const gen = settingValue('frame_generator')
 
+  if (key === 'frame_generation' && up === 'off') {
+    return { disabled: true, offHint: 'Frame generation requires an upscaler.' }
+  }
   if (key === 'upscaler_mode' || key === 'upscaler_sharpening') {
     if (up === 'off') return { disabled: true, offHint: 'Only when Upscaler is enabled.' }
   }
@@ -825,6 +828,12 @@ function saveTitleSetting(key: string, nextValue: string, label?: string, deboun
   if (nextValue === 'default') delete values[key]
   else values[key] = nextValue
   pendingSettingWrites[key] = nextValue
+  if (key === 'upscaler' && nextValue === 'off') {
+    values.frame_generation = pendingSettingWrites.frame_generation = 'off'
+  }
+  if (key === 'upscaler' && settingValue('upscaler_mode') === 'native' && !nativeModeAllowed()) {
+    values.upscaler_mode = pendingSettingWrites.upscaler_mode = 'quality'
+  }
 
   // Clamp 3x/4x down to 2x when switching to a generator that caps this GPU at 2x.
   if (key === 'frame_generator' && (nextValue === 'fsr' || (nextValue === 'xess' && !isIntelGpu()))) {
@@ -1224,20 +1233,28 @@ function renderResolutionSelectHtml(id: string, disabled = false): string {
     </div>`
 }
 
-/** The game asserts at a native render size on Series S, so Native / DLAA is Series X only. */
 function isSeriesS(): boolean {
   return config.launch.console === 'series-s'
 }
 
-/** A setting's choices as this console can take them. */
-function choicesFor(key: string, choices: string[]): string[] {
-  return key === 'upscaler_mode' && isSeriesS() ? choices.filter(c => c !== 'native') : choices
+/**
+ * The game asserts at a native render size on Series S. The launcher's native 1080p start patches
+ * that (`native_1080` in process.rs), with FSR only; elsewhere Native / DLAA is Series X only.
+ */
+function nativeModeAllowed(): boolean {
+  return !isSeriesS() ||
+    (config.launch.resolution === '1920x1080' && !config.launch.ultrawide && settingValue('upscaler') === 'fsr')
 }
 
-/** On Series S a saved Native / DLAA becomes Quality. */
+/** A setting's choices as this console can take them. */
+function choicesFor(key: string, choices: string[]): string[] {
+  return key === 'upscaler_mode' && !nativeModeAllowed() ? choices.filter(c => c !== 'native') : choices
+}
+
+/** Where the game cannot take it, a saved Native / DLAA becomes Quality. */
 function dropNativeOnSeriesS(): void {
-  if (isSeriesS() && settingValue('upscaler_mode') === 'native') {
-    saveTitleSetting('upscaler_mode', 'quality', 'Upscaler Mode (Native is Series X only)')
+  if (!nativeModeAllowed() && settingValue('upscaler_mode') === 'native') {
+    saveTitleSetting('upscaler_mode', 'quality', 'Upscaler Mode (Native on Series S is for FSR at 1080p)')
   }
 }
 
@@ -1481,6 +1498,12 @@ function renderQuickGraphicsInner(): string {
   const fgOff = fg === 'default' || fg === 'off'
   const gen = settingValue('frame_generator')
   const locked = isGraphicsLocked()
+  const at1080 = config.launch.resolution === '1920x1080' && !config.launch.ultrawide
+  const native = up === 'off' && settingValue('scaling_mode') === '1/1' && at1080
+  const nativeFsr = up === 'fsr' && settingValue('upscaler_mode') === 'native' && at1080 && isSeriesS()
+  const profileButton = (action: string, label: string, title: string): string =>
+    `<button type="button" class="btn sm" data-action="${action}" title="${esc(title)}"${locked || isBusyProcess() || presetApplying ? ' disabled' : ''}>${label}</button>`
+  const detail = 'Series S · RT Lite · reduced detail and density'
 
   const row = (label: string, hint: string, control: string): string => `
       <div class="quick-item${locked ? ' is-dimmed' : ''}">
@@ -1512,10 +1535,14 @@ function renderQuickGraphicsInner(): string {
           { value: 'series-x', label: 'Series X' },
         ], locked),
       )}
-      ${row(t('Resolution'), t('Size of the game window.'), renderResolutionSelectHtml('quick-resolution', locked))}
+      ${row(t('Resolution'), native ? 'Native 1:1 · No upscaling or frame generation' : nativeFsr ? 'Native 1:1 · FSR only smooths edges' : t('Size of the game window.'),
+        renderResolutionSelectHtml('quick-resolution', locked) +
+        profileButton('native-1080', 'Native 1080p', `1920×1080 at 1:1 · no FSR, no FG · 30 FPS cap · ${detail}`) +
+        profileButton('native-1080-fg', 'Native + FG', `1920×1080 at 1:1 · FSR frame generation 2× · ${detail}`) +
+        profileButton('smooth-1080', '1080p 60', `1920×1080 with FSR and frame generation 2× · ${detail}`))}
       ${row(
         t('Upscaler'),
-        t('Draws at a lower resolution and upscales the picture.'),
+        native || nativeFsr ? 'Rendering at 1920×1080. Changes take effect at the next launch.' : t('Draws at a lower resolution and upscales the picture.'),
         renderSegmentedHtml('setting', 'upscaler', up, segmentedTitleControls.upscaler, locked) +
           renderUpscalerModeSelectHtml('quick-upscaler-mode', locked || up === 'off'),
       )}
@@ -1526,7 +1553,7 @@ function renderQuickGraphicsInner(): string {
           : !fgOff && gen === 'fsr'
             ? 'AMD FSR inserts 1 generated frame (2×) on any GPU.'
             : 'Inserts generated frames between rendered ones. Worth it only above ~60 fps without it: below that it adds input delay and holds the game back.',
-        renderSegmentedHtml('setting', 'frame_generation', fg, frameGenerationOptions(), locked) +
+        renderSegmentedHtml('setting', 'frame_generation', fg, frameGenerationOptions(), locked || up === 'off') +
           renderSegmentedHtml('setting', 'frame_generator', gen, segmentedTitleControls.frame_generator, locked || fgOff),
       )}
       ${row(
@@ -4197,7 +4224,7 @@ async function openRuntimeFolderDialog(pkgId: string): Promise<void> {
 
 function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean | number | null): void {
   Object.assign(config.launch, { [key]: value })
-  if (key === 'console') dropNativeOnSeriesS()
+  if (key === 'console' || key === 'resolution' || key === 'ultrawide') dropNativeOnSeriesS()
   const field = launchFields.find(f => f.key === key)
   const label = key === 'resolution' ? 'Resolution' : field?.label ?? key
   const valStr = typeof value === 'boolean' ? (value ? 'On' : 'Off') : value == null ? 'Default' : formatChoiceLabel(String(value))
@@ -4757,12 +4784,77 @@ async function runCacheAction(name: string, triggerBtn?: HTMLButtonElement): Pro
  * Named Actions
  * ============================================================================ */
 
+/** What the 1080p profile buttons set over the detail they share. */
+const PROFILES_1080: Record<string, { changes: Values; saved: string }> = {
+  'native-1080': {
+    changes: {
+      upscaler: 'off', upscaler_mode: 'default', scaling_mode: '1/1',
+      frame_generation: 'off', frame_rate: '30', anti_lag: 'on',
+    },
+    saved: 'Native 1080p · 30 FPS cap',
+  },
+  // Frame generation takes its depth and motion from FSR, here at a native scale (1:1).
+  'native-1080-fg': {
+    changes: {
+      upscaler: 'fsr', upscaler_mode: 'native', scaling_mode: 'default',
+      frame_generation: '2x', frame_generator: 'fsr', frame_rate: '30', anti_lag: 'off',
+    },
+    saved: 'Native 1080p + FSR frame generation',
+  },
+  'smooth-1080': {
+    changes: {
+      upscaler: 'fsr', upscaler_mode: 'quality', scaling_mode: 'default',
+      frame_generation: '2x', frame_generator: 'fsr', frame_rate: '30', anti_lag: 'off',
+    },
+    saved: '1080p 60 · FSR + frame generation',
+  },
+}
+
+async function applyProfile1080(name: string, triggerBtn?: HTMLButtonElement): Promise<void> {
+  const profile = PROFILES_1080[name]
+  if (!profile || isGraphicsLocked() || isBusyProcess() || presetApplying) return
+  presetApplying = true
+  if (triggerBtn) triggerBtn.disabled = true
+  try {
+    await flushSettingWrites()
+    await configQueue
+    const next = structuredClone(config)
+    Object.assign(next.launch, {
+      resolution: '1920x1080', console: 'series-s', rt: 'lite', ultrawide: false,
+      vsync: false, allowTearing: true, asyncCompute: true,
+    })
+    const changes: Values = {
+      ...profile.changes,
+      reflex: 'off', texture_detail: '2 levels down', motion_blur: 'off', depth_of_field: 'off',
+      draw_scale: '60%', traffic_density: '50%', crowd_density: '50%',
+      directional_shadow_quality: 'low', local_shadow_quality: 'low', global_illumination_quality: 'low',
+      volumetrics_quality: 'low', volumetrics_lighting_quality: 'low',
+      shadow_grass_shadows: 'low', ssro_sample_count: '1', tree_tessellation_enabled: 'off',
+      vehicle_hd_count: '0', water_reflection_res_x: '512', water_reflection_res_y: '256',
+    }
+    await invoke<void>('save_config', { config: next })
+    config = next
+    values = await invoke<Values>('save_settings', { dataDir: next.paths.dataDir, changes })
+    flashSaved(profile.saved)
+  } catch (error) {
+    setNotice(error, true)
+  } finally {
+    presetApplying = false
+    updateQuickGraphics()
+  }
+}
+
 async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<void> {
   if (name.startsWith('cache-')) {
     await runCacheAction(name, triggerBtn)
     return
   }
   switch (name) {
+    case 'native-1080':
+    case 'native-1080-fg':
+    case 'smooth-1080':
+      await applyProfile1080(name, triggerBtn)
+      break
     case 'dismiss-notice':
       setNotice()
       break

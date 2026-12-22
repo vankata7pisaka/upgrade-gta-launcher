@@ -2,12 +2,14 @@
 //! it is in the world, and stands 4 m beside the first other player it hears of, turning slowly, so the host's
 //! game has to make a body for it (with `same_character`, the host's own protagonist).
 //!
-//! `coop_bot <server:port> <password> [name] [seconds]`
+//! `coop_bot <server:port> <password> [name] [seconds] [car]`: with `car` (a model hash) it sits in a car that stands
+//! 9 m from where that player was first heard of. `COOP_BOT_HITS=30,40`: at 30 s it says it shot at that player's car, at 40 s
+//! that it blew it up. `COOP_BOT_STORY=20`: it is the Story Host (the server's settings say so), and has a mission from 20 s on.
 
 use std::net::ToSocketAddrs;
 use std::time::{Duration, Instant};
 
-use revived_net::proto::{Event, PlayerState};
+use revived_net::proto::{CarHit, Event, Mark, PlayerState, Story, VehicleState};
 use revived_net::{ClientConfig, ClientLink, LinkEvent, LinkState, Socket};
 
 fn main() {
@@ -16,6 +18,8 @@ fn main() {
     let password = args.get(2).cloned().unwrap_or_default();
     let name = args.get(3).cloned().unwrap_or_else(|| "TestFriend".into());
     let seconds: u64 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(120);
+    let car = args.get(5).and_then(|s| u32::from_str_radix(s, 16).ok());
+    let mut stands: Option<[f64; 3]> = None;
     let to = server.to_socket_addrs().expect("server address").next().expect("server address");
     let mut sock = Socket::bind("0.0.0.0:0").expect("udp socket");
     let ver = env!("CARGO_PKG_VERSION").split('.').map(|p| p.parse::<u16>().unwrap_or(0)).collect::<Vec<_>>();
@@ -29,6 +33,11 @@ fn main() {
     let now = || start.elapsed().as_micros() as u64;
     let mut host: Option<[f64; 3]> = None;
     let mut said_host = false;
+    let mut hits: Vec<f64> = std::env::var("COOP_BOT_HITS").unwrap_or_default().split(',').filter_map(|s| s.parse().ok()).collect();
+    hits.reverse();
+    let story: Option<f64> = std::env::var("COOP_BOT_STORY").ok().and_then(|s| s.parse().ok());
+    let (mut last_story, mut in_mission) = (0u64, false);
+    let mut their_car: Option<(u8, u32)> = None;
     let mut last_state = 0u64;
     while start.elapsed() < Duration::from_secs(seconds) {
         let (out, ev) = link.poll(now());
@@ -53,6 +62,7 @@ fn main() {
                 LinkEvent::Snapshot { players, .. } => {
                     if let Some(p) = players.first() {
                         host = Some(p.state.pos);
+                        their_car = p.state.vehicle.map(|v| (p.id, v.model));
                         if !said_host {
                             said_host = true;
                             println!("bot: hears player #{} at {:?}", p.id, p.state.pos);
@@ -62,6 +72,8 @@ fn main() {
                 LinkEvent::Event(Event::CoopRole { id, role, flags }) => println!("bot: role of #{id} = {role} (flags {flags})"),
                 LinkEvent::Event(Event::SaveSynced { revision, title, .. }) => println!("bot: shared save r{revision} {title:?}"),
                 LinkEvent::Event(Event::Chat { id, text }) => println!("bot: chat #{id}: {text}"),
+                LinkEvent::Event(Event::Story { id, what }) => println!("bot: {:.1} s story #{id}: {what:?}", start.elapsed().as_secs_f64()),
+                LinkEvent::Event(e @ Event::VehicleStatus { key: 0, .. }) => println!("bot: {:.1} s {e:?}", start.elapsed().as_secs_f64()),
                 LinkEvent::Closed => {
                     println!("bot: closed");
                     return;
@@ -77,9 +89,32 @@ fn main() {
                 st.pos = [h[0] + 4.0 * t.cos(), h[1] + 4.0 * t.sin(), h[2]];
                 st.heading = (t as f32) + std::f32::consts::FRAC_PI_2;
                 st.health = 200;
+                if let Some(model) = car {
+                    let at = *stands.get_or_insert([h[0] + 9.0, h[1], h[2]]);
+                    st.pos = at;
+                    st.heading = 0.0;
+                    st.set_vehicle(Some(VehicleState { model, pos: at, rot: [0.0, 0.0, 0.0, 1.0], ..Default::default() }));
+                }
                 if let Some(p) = link.send_state(st, now()) {
                     let _ = sock.send(&p, to);
                 }
+            }
+            if let (Some(from), Some(h), true) = (story, host, now() - last_story >= 3_000_000 || last_story == 0) {
+                last_story = now();
+                let active = start.elapsed().as_secs_f64() >= from;
+                link.send_event(Event::MissionState { host_id: 0, flags: u8::from(active), waypoint_x: 0.0, waypoint_y: 0.0, title: String::new() });
+                if active && !std::mem::replace(&mut in_mission, true) {
+                    let at = [h[0] as f32 + 30.0, h[1] as f32 + 10.0, h[2] as f32];
+                    link.send_event(Event::Story { id: 0, what: Story::Marks(vec![Mark { key: 9, kind: 0x46156b86, style: 0xb946aef0, at, radius: 0.0 }]) });
+                    link.send_event(Event::Story { id: 0, what: Story::Objective { text: "Test: go to the marker".into(), shown: true } });
+                    println!("bot: {:.1} s mission on", start.elapsed().as_secs_f64());
+                }
+            }
+            if let (Some((car, model)), true) = (their_car, hits.last().is_some_and(|t| start.elapsed().as_secs_f64() >= *t)) {
+                hits.pop();
+                let hit = if hits.is_empty() { CarHit { car, model, boom: true, ..Default::default() } } else { CarHit { car, model, tyres: 3, windows: 6, doors: 1, body: 90, engine: 60, boom: false } };
+                println!("bot: {:.1} s says {hit:?}", start.elapsed().as_secs_f64());
+                link.send_event(Event::Story { id: 0, what: Story::CarHit(hit) });
             }
             if let Some(p) = link.flush(now()) {
                 let _ = sock.send(&p, to);

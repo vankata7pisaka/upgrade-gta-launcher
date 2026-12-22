@@ -88,6 +88,7 @@ impl World {
                     let who = peers.iter().find(|p| p.id == from).map_or("Your partner", |p| p.name.as_str());
                     self.together.scene.their_vote(name, who, hosting);
                 }
+                Story::CarHit(hit) => self.car_hit_heard(local, from, hit),
                 Story::Radio(r) => self.together.radio.theirs(from, r),
                 Story::Door(d) => self.together.doors.theirs(d, Some(from) == host),
             }

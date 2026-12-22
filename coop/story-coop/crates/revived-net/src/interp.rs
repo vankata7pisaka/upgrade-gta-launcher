@@ -16,7 +16,7 @@ pub const DEFAULT_DELAY_US: u64 = 100_000;
 pub const DEFAULT_MAX_EXTRAPOLATION_US: u64 = 250_000;
 /// What the delay learns stays within these.
 pub const MIN_DELAY_US: u64 = 15_000;
-pub const MAX_DELAY_US: u64 = 350_000;
+pub const MAX_DELAY_US: u64 = 200_000;
 /// Kept on top of the waits it covers.
 const DELAY_MARGIN_US: u64 = 5_000;
 /// Drawn this much sooner than the updates ask for, going on from the newest one until the next is here. Braking at
@@ -27,9 +27,11 @@ pub const AHEAD_US: u64 = 20_000;
 const MAX_JITTER_US: u64 = 600_000;
 /// The waits looked at (4 to 6 s of them), and how many of the longest are passed over. One hitch of the other game
 /// or one late packet is over by the time it is seen: waiting longer afterwards mends nothing, and it kept everything
-/// a third of a second late for the next ten.
+/// a third of a second late for the next ten. Games that run at 20 to 25 frames a second hang for a moment far more often
+/// than 3 times in 128: over a ping of 46 ms both players were then drawn 250 to 350 ms late all evening. What comes
+/// later than the delay is gone ahead for, which costs a few centimetres (`net_quality.rs`, "1 frame in 12 long").
 const WAITS: usize = 128;
-const PASSED_OVER: usize = 3;
+const PASSED_OVER: usize = 13;
 /// Fewer waits than this say nothing yet.
 const ENOUGH: usize = 10;
 /// How fast the delay moves, per microsecond of sampling: things are shown 10 % slower while it grows (late updates
@@ -400,7 +402,8 @@ mod tests {
     fn one_hitch_now_and_then_does_not_make_everything_late() {
         assert_eq!(delay_with_a_hitch_every(1_000), 38_000, "a wait and the margin, less what is gone ahead");
         assert_eq!(delay_with_a_hitch_every(60), 38_000, "one every 2 s");
-        assert!(delay_with_a_hitch_every(10) > 250_000, "a link that does it all the time is waited for");
+        assert_eq!(delay_with_a_hitch_every(12), 38_000, "a game that hangs all the time doesn't make everything late");
+        assert_eq!(delay_with_a_hitch_every(5), MAX_DELAY_US, "a link that does it all the time is waited for");
     }
 
     #[test]

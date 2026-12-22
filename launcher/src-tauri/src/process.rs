@@ -96,15 +96,15 @@ pub(crate) fn run_nvprofile_elevated(_exe: &Path, _root: &Path) -> bool {
     false
 }
 
-/// Pulls the latest replacement shaders from OG VODKA (`skuza-oss/vodka`) into
-/// `root/shader-replace/` before Play or Prepare Shaders (unless the user configured
+/// Sees to it that `root/shader-replace/` holds the replacement shaders this build
+/// was tested with, before Play or Prepare Shaders (unless the user configured
 /// a custom `shader_replace` path). Falls back to existing local shaders if offline.
-fn sync_latest_og_shaders(config: &Config, root: &Path, output: &mut Output) -> Result<()> {
+fn sync_shaders(config: &Config, root: &Path, output: &mut Output) -> Result<()> {
     if !config.paths.shader_replace.as_os_str().is_empty() {
         return Ok(());
     }
-    output.message("Checking latest OG VODKA shaders…");
-    match crate::runtimes::sync_latest_shaders(root, |message, bytes, total| {
+    output.message("Checking the replacement shaders…");
+    match crate::runtimes::sync_tested_shaders(root, |message, bytes, total| {
         if let Some(total) = total.filter(|&t| t > 0) {
             let pct = (bytes.saturating_mul(100) / total).min(100);
             output.message(format!("{message} ({pct}%)"));
@@ -114,7 +114,7 @@ fn sync_latest_og_shaders(config: &Config, root: &Path, output: &mut Output) -> 
     }) {
         Ok(crate::runtimes::ShaderSyncOutcome::UpToDate { tag, count }) => {
             output.note(format!(
-                "OG VODKA replacement shaders are up to date ({tag}, {count} files)."
+                "The replacement shaders are the tested ones ({tag}, {count} files)."
             ));
             Ok(())
         }
@@ -134,7 +134,7 @@ fn sync_latest_og_shaders(config: &Config, root: &Path, output: &mut Output) -> 
                 String::new()
             };
             output.note(format!(
-                "Updated OG VODKA replacement shaders ({detail}, {count} files{pruned})."
+                "Put the tested replacement shaders in place ({detail}, {count} files{pruned})."
             ));
             Ok(())
         }
@@ -142,12 +142,12 @@ fn sync_latest_og_shaders(config: &Config, root: &Path, output: &mut Output) -> 
             let dir = root.join("shader-replace");
             if crate::runtimes::has_local_shaders(&dir) {
                 output.note(format!(
-                    "Warning: could not check latest OG VODKA shaders ({error:#}); continuing with existing local shader-replace/."
+                    "Warning: could not put the tested replacement shaders in place ({error:#}); going on with those in shader-replace/."
                 ));
                 Ok(())
             } else {
                 anyhow::bail!(
-                    "Missing 'shader-replace' folder next to vodka.exe ({}) and could not download latest OG VODKA shaders: {error:#}",
+                    "Missing 'shader-replace' folder next to vodka.exe ({}) and could not download the replacement shaders: {error:#}",
                     dir.display()
                 );
             }
@@ -324,6 +324,14 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_HIDE_PIPELINE_BANNER",
     "LARP_GAME_LANGUAGE",
     "LARP_ULTRAWIDE",
+    "LARP_NATIVE_RENDER",
+    "LARP_ALIAS_TILED",
+    "LARP_ANISOTROPY",
+    "LARP_CARD_HEAP_MB",
+    "LARP_TEX_BLOCK_MB",
+    "LARP_RESIDENCY_ORDER",
+    "LARP_FSR_RECOVERY",
+    "LARP_FSR_FG_PROXY",
     "LARP_NO_TEARING",
     "LARP_VSYNC",
     "LARP_ASYNC_COMPUTE",
@@ -349,6 +357,41 @@ fn is_managed_larp_env(upper_name: &str) -> bool {
             .iter()
             .filter_map(|def| def.env)
             .any(|key| key.eq_ignore_ascii_case(upper_name))
+}
+
+// Off alone leaves the title's own two-thirds render scale intact. Only
+// activate the 1:1 path for an explicit, supported combination of settings.
+// Frame generation takes its depth and motion from the upscaler's dispatch, so
+// with it the 1:1 picture goes through FSR at a native scale instead of off.
+fn native_1080(launch: &config::LaunchOptions, settings: &Values) -> Option<&'static str> {
+    let is = |key: &str, value: &str| settings.get(key).is_some_and(|s| s == value);
+    if launch.resolution != "1920x1080" || launch.ultrawide {
+        None
+    } else if is("upscaler", "off") && is("scaling_mode", "1/1") {
+        Some("off")
+    } else if launch.console == "series-s" && is("upscaler", "fsr") && is("upscaler_mode", "native") {
+        Some("fsr")
+    } else {
+        None
+    }
+}
+
+/// The 1080p profiles the memory options below were measured with: the native
+/// one and FSR's on a Series S.
+fn tested_1080(launch: &config::LaunchOptions, settings: &Values) -> bool {
+    native_1080(launch, settings).is_some()
+        || launch.resolution == "1920x1080" && !launch.ultrawide && launch.console == "series-s"
+            && settings.get("upscaler").is_some_and(|s| s == "fsr")
+}
+
+// Only the tested Quality + 2x profile uses the tighter streaming target.
+fn guard_fsr_quality(launch: &config::LaunchOptions, settings: &Values) -> bool {
+    let is = |k: &str, v: &str| settings.get(k).is_some_and(|s| s == v);
+    tested_1080(launch, settings)
+        && is("upscaler", "fsr")
+        && is("upscaler_mode", "quality")
+        && is("frame_generation", "2x")
+        && is("frame_generator", "fsr")
 }
 
 fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> {
@@ -408,7 +451,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         }
         paths.shader_replace.clone()
     } else {
-        // Automatic bundled `shader-replace/` is synced from OG VODKA on launch.
+        // Automatic bundled `shader-replace/` is checked on launch.
         root.join("shader-replace")
     };
     child.env("LARP_SHADER_REPLACE", shader_replace);
@@ -503,7 +546,15 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
 
     let launch = &config.launch;
     let saved_settings = crate::settings::load(&paths.data_dir).unwrap_or_default();
-    let xess_fg_mult = if saved_settings
+    let native = native_1080(launch, &saved_settings);
+    if let Some(upscaler) = native {
+        child.env("LARP_UPSCALER", upscaler).env("LARP_NATIVE_RENDER", "1");
+        if upscaler == "off" {
+            child.env("LARP_FRAME_GENERATION", "off");
+        }
+    }
+    let native = native.is_some();
+    let xess_fg_mult = if !native && saved_settings
         .get("frame_generator")
         .map(String::as_str)
         == Some("xess")
@@ -519,7 +570,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     };
     if let Some(mult) = xess_fg_mult {
         child.env("LARP_XESS_FG", mult);
-    } else if let Some(mfg) =
+    } else if !native && let Some(mfg) =
         resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some())?
     {
         child.env("LARP_MFG_UNLOCKER", mfg);
@@ -597,8 +648,29 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     // has drawn before (measured on an RX 6650 XT: about 120 MB of the
     // card's memory and 1 GB of RAM back, the same frame rate). A custom
     // LARP_PRELOAD_NO_DEPTH below still wins.
-    if crate::hardware::detect().vram_bytes.is_some_and(|b| (b as u64) < (10u64 << 30)) {
+    let hw = crate::hardware::detect();
+    // Keep the new memory policy local to the tested profiles and adapter.
+    // The core still checks heap tier and tiled resource support.
+    let tested_card = hw.vendor_id == Some(0x1002)
+        && hw.gpu.as_deref().is_some_and(|name| name.contains("6650 XT"));
+    let recover = tested_card && guard_fsr_quality(launch, &saved_settings);
+    if tested_card && tested_1080(launch, &saved_settings) {
+        child.env("LARP_ALIAS_TILED", "1")
+            .env("LARP_ANISOTROPY", "0")
+            .env("LARP_CARD_HEAP_MB", if recover { "8" } else { "16" })
+            .env("LARP_TEX_BLOCK_MB", if recover { "16" } else { "32" })
+            .env("LARP_RESIDENCY_ORDER", "1");
+    }
+    if hw.vram_bytes.is_some_and(|b| (b as u64) < (10u64 << 30)) {
         child.env("LARP_PRELOAD_NO_DEPTH", "drawn");
+    }
+    if recover {
+        // Keep FSR interpolation but present on the layer's queue. Do not
+        // retain the whole prior playthrough's graphics PSOs at startup.
+        child.env("LARP_FSR_RECOVERY", "1")
+            .env("LARP_FSR_FG_PROXY", "0")
+            .env("LARP_PRELOAD_NO_DEPTH", "off")
+            .env("LARP_KEPT_MIPS_MB", "32");
     }
     if launch.hide_pipeline_banner {
         child.env("LARP_HIDE_PIPELINE_BANNER", "1");
@@ -664,7 +736,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         .arg("--execute")
         .args(["--console", &launch.console]);
     for (flag, value) in [
-        ("--stream-budget", launch.stream_budget),
+        // Only category targets change. Retain the native admission pool so
+        // that required map, phone and mission loads can still complete.
+        ("--stream-budget", launch.stream_budget.or(recover.then_some(1536))),
         ("--card-budget", launch.card_budget),
     ] {
         if let Some(value) = value {
@@ -1046,7 +1120,7 @@ impl Runner {
         let kind = output.status.kind;
         match kind {
             Kind::Play => {
-                sync_latest_og_shaders(config, root, output)?;
+                sync_shaders(config, root, output)?;
                 ensure!(!self.active.lock().unwrap().cancelled, "Operation canceled");
                 warn_foreign_shaders(config, root, output);
                 ensure_nvprofile(&config.paths.larp_exe, root, output);
@@ -1062,7 +1136,7 @@ impl Runner {
                 }
             }
             Kind::Shaders => {
-                sync_latest_og_shaders(config, root, output)?;
+                sync_shaders(config, root, output)?;
                 ensure!(!self.active.lock().unwrap().cancelled, "Operation canceled");
                 warn_foreign_shaders(config, root, output);
                 first
@@ -1874,6 +1948,156 @@ mod tests {
         assert!(!check_version_change(&base, &cache, "1.3.5"));
         assert!(cache.join("shaders").join("partial.bin").is_file());
         assert!(!base.join(UPDATE_RECOMPILE_MARKER).exists());
+    }
+
+    #[test]
+    fn native_1080_requires_explicit_one_to_one_without_a_host_upscaler() {
+        let mut launch = config::LaunchOptions { resolution: "1920x1080".into(), ..Default::default() };
+        let mut values = Values::from([("upscaler".into(), "off".into())]);
+        assert_eq!(native_1080(&launch, &values), None);
+        values.insert("scaling_mode".into(), "1/1".into());
+        assert_eq!(native_1080(&launch, &values), Some("off"));
+        launch.ultrawide = true;
+        assert_eq!(native_1080(&launch, &values), None);
+        launch.ultrawide = false;
+        launch.resolution = "1280x720".into();
+        assert_eq!(native_1080(&launch, &values), None);
+        launch.resolution = "1920x1080".into();
+        for mode in ["fsr", "dlss", "xess", "default"] {
+            values.insert("upscaler".into(), mode.into());
+            assert_eq!(native_1080(&launch, &values), None);
+        }
+    }
+
+    #[test]
+    fn native_1080_with_fsr_is_the_one_to_one_path_on_a_series_s_only() {
+        let mut launch =
+            config::LaunchOptions { resolution: "1920x1080".into(), console: "series-s".into(), ..Default::default() };
+        launch.ultrawide = false;
+        let mut values = Values::from([("upscaler".into(), "fsr".into())]);
+        assert_eq!(native_1080(&launch, &values), None);
+        values.insert("upscaler_mode".into(), "native".into());
+        assert_eq!(native_1080(&launch, &values), Some("fsr"));
+        launch.console = "series-x".into();
+        assert_eq!(native_1080(&launch, &values), None);
+        launch.console = "series-s".into();
+        launch.resolution = "2560x1440".into();
+        assert_eq!(native_1080(&launch, &values), None);
+    }
+
+    #[test]
+    fn the_memory_options_are_for_the_tested_1080p_profiles() {
+        let mut launch =
+            config::LaunchOptions { resolution: "1920x1080".into(), console: "series-s".into(), ..Default::default() };
+        launch.ultrawide = false;
+        let mut values = Values::from([("upscaler".into(), "fsr".into()), ("upscaler_mode".into(), "balanced".into())]);
+        assert!(tested_1080(&launch, &values));
+        values.insert("upscaler".into(), "dlss".into());
+        assert!(!tested_1080(&launch, &values));
+        values.insert("upscaler".into(), "fsr".into());
+        launch.console = "series-x".into();
+        assert!(!tested_1080(&launch, &values));
+        launch.console = "series-s".into();
+        launch.resolution = "2560x1440".into();
+        assert!(!tested_1080(&launch, &values));
+    }
+
+    #[test]
+    fn recovery_is_specific_to_quality_with_fsr_interpolation() {
+        let launch = config::LaunchOptions {
+            resolution: "1920x1080".into(), console: "series-s".into(), ultrawide: false, ..Default::default()
+        };
+        let values = Values::from([
+            ("upscaler".into(), "fsr".into()), ("upscaler_mode".into(), "quality".into()),
+            ("frame_generation".into(), "2x".into()), ("frame_generator".into(), "fsr".into()),
+        ]);
+        assert!(guard_fsr_quality(&launch, &values));
+        for (k, v) in [("upscaler", "off"), ("upscaler_mode", "native"), ("frame_generation", "off"), ("frame_generator", "xess")] {
+            let mut other = values.clone();
+            other.insert(k.into(), v.into());
+            assert!(!guard_fsr_quality(&launch, &other));
+        }
+    }
+
+    #[test]
+    fn native_launch_passes_resolution_and_blocks_host_scalers_and_generated_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("bin");
+        fs::create_dir_all(root.join("shader-replace")).unwrap();
+        let mut cfg = Config::initial(dir.path());
+        cfg.paths.game_dir = dir.path().join("game");
+        cfg.paths.data_dir = dir.path().join("data");
+        cfg.paths.cache_dir = dir.path().join("cache");
+        cfg.paths.larp_exe = root.join("vodka.exe");
+        fs::create_dir_all(&cfg.paths.game_dir).unwrap();
+        fs::write(&cfg.paths.larp_exe, b"").unwrap();
+        fs::write(cfg.paths.game_dir.join(GAME_EXE), b"").unwrap();
+        cfg.launch.resolution = "1920x1080".into();
+        cfg.launch.ultrawide = false;
+        cfg.launch.graphics_override = true;
+        let settings = Values::from([
+            ("upscaler".into(), "off".into()),
+            ("scaling_mode".into(), "1/1".into()),
+            ("frame_rate".into(), "30".into()),
+            ("frame_generation".into(), "off".into()),
+        ]);
+        settings::save(&cfg.paths.data_dir, &settings).unwrap();
+        let cmd = prepare_command(&cfg, &root, Kind::Play).unwrap();
+        let envs: Values = cmd.get_envs()
+            .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
+            .collect();
+        assert_eq!(envs["LARP_NATIVE_RENDER"], "1");
+        assert_eq!(envs["LARP_RESOLUTION"], "1920x1080");
+        assert_eq!(envs["LARP_FRAME_GENERATION"], "off");
+        assert_eq!(envs["LARP_UPSCALER"], "off");
+        assert_eq!(envs["LARP_ULTRAWIDE"], "0");
+        assert_eq!(settings::load(&cfg.paths.data_dir).unwrap()["frame_rate"], "30");
+        let hw = crate::hardware::detect();
+        if hw.vendor_id == Some(0x1002) && hw.gpu.as_deref().is_some_and(|name| name.contains("6650 XT")) {
+            assert_eq!(envs["LARP_ALIAS_TILED"], "1");
+        }
+
+        // With frame generation the same 1:1 picture goes through FSR, and the
+        // choice of frame generation stays the settings file's.
+        cfg.launch.console = "series-s".into();
+        let settings = Values::from([
+            ("upscaler".into(), "fsr".into()),
+            ("upscaler_mode".into(), "native".into()),
+            ("frame_generation".into(), "2x".into()),
+        ]);
+        settings::save(&cfg.paths.data_dir, &settings).unwrap();
+        let cmd = prepare_command(&cfg, &root, Kind::Play).unwrap();
+        let envs: Values = cmd.get_envs()
+            .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
+            .collect();
+        assert_eq!(envs["LARP_NATIVE_RENDER"], "1");
+        assert_eq!(envs["LARP_UPSCALER"], "fsr");
+        assert!(!envs.contains_key("LARP_FRAME_GENERATION"));
+        assert_eq!(settings::load(&cfg.paths.data_dir).unwrap()["frame_generation"], "2x");
+        let quality = Values::from([
+            ("upscaler_mode".into(), "quality".into()), ("frame_generator".into(), "fsr".into()),
+        ]);
+        settings::save(&cfg.paths.data_dir, &quality).unwrap();
+        let cmd = prepare_command(&cfg, &root, Kind::Play).unwrap();
+        let envs: Values = cmd.get_envs()
+            .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
+            .collect();
+        assert!(!envs.contains_key("LARP_NATIVE_RENDER"));
+        let args = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect::<Vec<_>>();
+        let supported = hw.vendor_id == Some(0x1002) && hw.gpu.as_deref().is_some_and(|n| n.contains("6650 XT"));
+        assert_eq!(envs.contains_key("LARP_FSR_RECOVERY"), supported);
+        if supported {
+            assert_eq!(envs["LARP_FSR_FG_PROXY"], "0");
+            assert_eq!(envs["LARP_PRELOAD_NO_DEPTH"], "off");
+            assert_eq!(envs["LARP_TEX_BLOCK_MB"], "16");
+            assert_eq!(envs["LARP_CARD_HEAP_MB"], "8");
+        }
+        assert_eq!(args.windows(2).any(|p| p == ["--stream-budget", "1536"]), supported);
+        cfg.launch.stream_budget = Some(2048);
+        cfg.launch.kept_mips_mb = Some(64);
+        let cmd = prepare_command(&cfg, &root, Kind::Play).unwrap();
+        assert!(cmd.get_args().any(|a| a == "2048"));
+        assert!(cmd.get_envs().any(|(k, v)| k == "LARP_KEPT_MIPS_MB" && v.is_some_and(|s| s == "64")));
     }
 
     #[test]

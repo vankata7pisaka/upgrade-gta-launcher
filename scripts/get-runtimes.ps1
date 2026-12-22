@@ -5,8 +5,8 @@ Downloads and verifies the Windows x64 runtimes from their publishers.
 Directory containing vodka.exe. Defaults to the parent of the scripts directory.
 .PARAMETER Components
 Runtimes to install. Defaults to Shaders, D3D12, DLSS, Streamline, MFG, FSR, and SDL3.
-Shaders pulls the latest replacement shaders from OG VODKA's latest release on GitHub
-(skuza-oss/vodka, with git.gtahub.st fallback), verifying vodka-win64.zip against SHA256SUMS.txt.
+Shaders installs the replacement shaders this vodka.exe was tested with (VODKA v0.8.1), from the
+Upgrade GT(a) Launcher release that contains them, checked by SHA-256.
 Use DLSSRR and DLSSINT8 to install the optional DLSS runtimes.
 .EXAMPLE
 .\scripts\get-runtimes.ps1 -Components D3D12,DLSS,Streamline,MFG,SDL3
@@ -51,9 +51,9 @@ $shaderFiles = @(if (Test-Path -LiteralPath $shaderPack -PathType Leaf) {
 })
 $runtimes = @{
     Shaders = @{
-        Label = 'VODKA replacement shaders (latest, from skuza-oss/vodka)'
+        Label = 'VODKA replacement shaders (v0.8.1, the tested ones)'
         Folder = 'shader-replace'
-        LatestOgVodka = $true
+        TestedShaders = $true
         Files = $shaderFiles
     }
     D3D12 = @{
@@ -194,62 +194,21 @@ function Save-UpstreamFile {
     }
 }
 
-function Get-LatestOgVodkaRelease {
-    $endpoints = @(
-        @{ Name = 'GitHub'; Url = 'https://api.github.com/repos/skuza-oss/vodka/releases/latest' },
-        @{ Name = 'git.gtahub.st'; Url = 'https://git.gtahub.st/api/v1/repos/skuza/vodka/releases/latest' }
-    )
-    $headers = @{ 'User-Agent' = 'VODKA-Launcher/latest'; 'Accept' = 'application/vnd.github+json' }
-    $errors = @()
-    foreach ($ep in $endpoints) {
-        try {
-            $rel = Invoke-RestMethod -Uri $ep.Url -Headers $headers -TimeoutSec 15
-            if ($rel -and $rel.tag_name) { return $rel }
-            $errors += "$($ep.Name): missing tag_name"
-        } catch {
-            $errors += "$($ep.Name): $($_.Exception.Message)"
-        }
-    }
-    throw "Could not query latest OG VODKA release (skuza-oss/vodka): $($errors -join '; ')"
-}
-
-function Sync-LatestOgVodkaShaders {
+function Sync-TestedShaders {
     param([string]$DestRoot, [string]$Folder, [array]$FallbackFiles)
 
-    $rel = Get-LatestOgVodkaRelease
-    $tag = "$($rel.tag_name)".Trim()
-    $zipAsset = $rel.assets | Where-Object { $_.name -ieq 'vodka-win64.zip' } | Select-Object -First 1
-    $sumAsset = $rel.assets | Where-Object { $_.name -ieq 'SHA256SUMS.txt' } | Select-Object -First 1
-    if (-not $zipAsset -or -not $sumAsset) {
-        throw "OG VODKA $tag release is missing vodka-win64.zip or SHA256SUMS.txt."
-    }
-    $trustedHosts = @('github.com', 'api.github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'codeload.github.com', 'git.gtahub.st')
-    foreach ($u in @($zipAsset.browser_download_url, $sumAsset.browser_download_url)) {
-        $parsed = [Uri]$u
-        if ($parsed.Scheme -ne 'https' -or $trustedHosts -notcontains $parsed.Host.ToLowerInvariant()) {
-            throw "Refusing untrusted OG VODKA download URL: $u"
-        }
-    }
-
-    $sumsText = Invoke-RestMethod -Uri $sumAsset.browser_download_url -Headers @{ 'User-Agent' = 'VODKA-Launcher/latest' } -TimeoutSec 15
-    $expectedZipSha = $null
-    foreach ($line in ("$sumsText" -split "`r?`n")) {
-        $trimmed = $line.Trim()
-        if (-not $trimmed -or $trimmed.StartsWith('#')) { continue }
-        $parts = $trimmed -split '\s+', 2
-        if ($parts.Count -eq 2 -and $parts[0] -match '^[0-9A-Fa-f]{64}$' -and $parts[1].TrimStart('*') -ieq 'vodka-win64.zip') {
-            $expectedZipSha = $parts[0].ToLowerInvariant()
-            break
-        }
-    }
-    if (-not $expectedZipSha) { throw "OG VODKA $tag SHA256SUMS.txt did not list vodka-win64.zip." }
+    # The one pack this vodka.exe was tested with, from our own release that contains it (the same as in the launcher's
+    # runtimes.rs). The newest pack goes with VODKA's own newer executable: with v0.9.0's the picture gets dark bands.
+    $tag = 'v0.8.1'
+    $url = 'https://github.com/vankata7pisaka/upgrade-gta-launcher/releases/download/v1.5.1/Upgrade-GTa-Launcher-win64.zip'
+    $expectedZipSha = 'fa323b6b44b4a7a5e58fa24da2ec9a6b31d3102f94c6e9b3fc4171d77baf2692'
 
     $manifestPath = Join-Path $DestRoot 'shader-pack-manifest.json'
     $prevManifest = $null
     if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
         try { $prevManifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
     }
-    if ($prevManifest -and $prevManifest.tag -eq $tag -and "$($prevManifest.archiveSha256)".ToLowerInvariant() -eq $expectedZipSha -and $prevManifest.files) {
+    if ($prevManifest -and $prevManifest.tag -eq $tag -and $prevManifest.files) {
         $allOk = $true
         foreach ($prop in $prevManifest.files.PSObject.Properties) {
             if (Get-VerificationError (Join-Path $Folder $prop.Name) "$($prop.Value)" $null) {
@@ -258,23 +217,23 @@ function Sync-LatestOgVodkaShaders {
             }
         }
         if ($allOk) {
-            Write-Host "OG VODKA replacement shaders ($tag) are already verified in '$Folder'."
+            Write-Host "VODKA replacement shaders ($tag) are already verified in '$Folder'."
             return
         }
     }
 
-    if (-not $PSCmdlet.ShouldProcess($Folder, "Download and verify OG VODKA $tag replacement shaders")) { return }
+    if (-not $PSCmdlet.ShouldProcess($Folder, "Download and verify VODKA $tag replacement shaders")) { return }
 
     $tempRoot = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path
     $stage = Join-Path $tempRoot ('larp-runtimes-' + [guid]::NewGuid().ToString('N'))
     $zip = $null
     try {
         New-Item -ItemType Directory -Path $stage | Out-Null
-        Write-Host "Downloading OG VODKA $tag replacement shaders..."
+        Write-Host "Downloading VODKA $tag replacement shaders..."
         $archive = Join-Path $stage 'archive.part'
-        Save-UpstreamFile $zipAsset.browser_download_url $archive
+        Save-UpstreamFile $url $archive
         $problem = Get-VerificationError $archive $expectedZipSha $null
-        if ($problem) { throw "OG VODKA $tag archive failed verification: $problem." }
+        if ($problem) { throw "VODKA $tag archive failed verification: $problem." }
 
         $zip = [IO.Compression.ZipFile]::OpenRead($archive)
         $extracted = [ordered]@{}
@@ -291,7 +250,7 @@ function Sync-LatestOgVodkaShaders {
             $extracted[$name] = $sha
             if ($name.ToLowerInvariant().EndsWith('.dxil')) { $hasDxil = $true }
         }
-        if (-not $hasDxil) { throw "OG VODKA $tag archive contained no shader-replace/*.dxil files." }
+        if (-not $hasDxil) { throw "VODKA $tag archive contained no shader-replace/*.dxil files." }
 
         [IO.Directory]::CreateDirectory($Folder) | Out-Null
         $keepLower = @{}
@@ -331,7 +290,7 @@ function Sync-LatestOgVodkaShaders {
         }
         $manifestJson = ($manifestObj | ConvertTo-Json -Depth 4) + "`n"
         Set-Content -LiteralPath $manifestPath -Value $manifestJson -Encoding utf8
-        Write-Host "Installed OG VODKA $tag replacement shaders ($($extracted.Count) files) into '$Folder'."
+        Write-Host "Installed VODKA $tag replacement shaders ($($extracted.Count) files) into '$Folder'."
     } finally {
         if ($zip) { $zip.Dispose() }
         if ([IO.Directory]::Exists($stage)) {
@@ -355,8 +314,8 @@ try {
     foreach ($component in ($Components | Select-Object -Unique)) {
         $runtime = $runtimes[$component]
         $folder = if ($runtime.Folder) { Join-Path $Destination $runtime.Folder } else { $Destination }
-        if ($runtime.LatestOgVodka) {
-            Sync-LatestOgVodkaShaders -DestRoot $Destination -Folder $folder -FallbackFiles $runtime.Files
+        if ($runtime.TestedShaders) {
+            Sync-TestedShaders -DestRoot $Destination -Folder $folder -FallbackFiles $runtime.Files
             continue
         }
         if (-not $runtime.Files) { throw "$($runtime.Label): no file list (shader-pack.sha256 is missing beside this script)." }

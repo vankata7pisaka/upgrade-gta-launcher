@@ -106,6 +106,8 @@ pub struct BlipPeer<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Style {
+    /// Upgrade GT(a), the default: every player green (`BLIP_STYLE_DEBUG_GREEN`), else as `Friendly`.
+    Green,
     Friendly,
     Colour,
     None,
@@ -134,6 +136,30 @@ struct Types {
     flash: Option<u32>,
     colours: Vec<u32>,
     count: usize,
+    /// Upgrade GT(a): the green style, if the game has it.
+    green: Option<u32>,
+    /// Upgrade GT(a): blip types named for letters that the game has (none known yet; looked for, for the report).
+    letters: Vec<String>,
+}
+
+/// Upgrade GT(a): the name on a player's blip, their first letter in front ("(G) Gosheto").
+fn label(name: &str) -> String {
+    match name.trim().chars().next() {
+        Some(c) => format!("({}) {}", c.to_uppercase(), name.trim()),
+        None => String::new(),
+    }
+}
+
+/// Upgrade GT(a): names a blip type with the letter `c` might have in the game's data.
+fn letter_names(c: char) -> [String; 6] {
+    [
+        format!("BLIP_STYLE_LETTER_{c}"),
+        format!("BLIP_LETTER_{c}"),
+        format!("BLIP_STYLE_{c}"),
+        format!("BLIP_STYLE_CHAR_{c}"),
+        format!("BLIP_STYLE_TEXT_{c}"),
+        format!("BLIP_STYLE_INITIAL_{c}"),
+    ]
 }
 
 #[derive(Default)]
@@ -172,7 +198,8 @@ impl Blips {
         let style = *self.style.get_or_insert_with(|| match std::env::var("REVIVED_BLIP_STYLE").as_deref() {
             Ok("colour") | Ok("color") => Style::Colour,
             Ok("none") => Style::None,
-            _ => Style::Friendly,
+            Ok("friendly") => Style::Friendly,
+            _ => Style::Green,
         });
         let types = self.types.as_ref().unwrap();
         if types.foot == 0 {
@@ -206,6 +233,7 @@ impl Blips {
             }
             let want_type = if p.in_vehicle { types.car.unwrap_or(types.foot) } else { types.foot };
             let want_style = match style {
+                Style::Green => types.green.or(types.friendly),
                 Style::Friendly => types.friendly,
                 Style::Colour => (!types.colours.is_empty())
                     .then(|| types.colours[(p.id as usize % TINTS.len()) % types.colours.len()])
@@ -217,7 +245,7 @@ impl Blips {
                     self.note = "blip create failed (pool full?)".into();
                     continue;
                 };
-                ui::set_blip_name(blip, p.name);
+                ui::set_blip_name(blip, &label(p.name));
                 if let Some(s) = want_style {
                     ui::set_blip_style(blip, s, true);
                 }
@@ -266,7 +294,7 @@ impl Blips {
                 m.dead = p.dead;
             }
             if m.name != p.name {
-                ui::set_blip_name(m.blip, p.name);
+                ui::set_blip_name(m.blip, &label(p.name));
                 m.name = p.name.to_owned();
             }
         }
@@ -289,7 +317,7 @@ impl Blips {
     pub fn report(&self) -> String {
         let t = self.types.as_ref();
         format!(
-            "blips: on={} shown={} created={} removed={} moves={} lost={} style={:?} foot={} car={} types={} pool={:?} {}",
+            "blips: on={} shown={} created={} removed={} moves={} lost={} style={:?} foot={} car={} types={} green={} letters={:?} pool={:?} {}",
             SITES_OK.load(Relaxed) && self.off != Some(true),
             self.marks.len(),
             self.created,
@@ -300,6 +328,8 @@ impl Blips {
             t.map_or("-", |t| t.foot_name.as_str()),
             t.is_some_and(|t| t.car.is_some()),
             t.map_or(0, |t| t.count),
+            t.is_some_and(|t| t.green.is_some()),
+            t.map(|t| t.letters.clone()).unwrap_or_default(),
             ui::blip_pool_usage(),
             self.note
         )
@@ -309,6 +339,14 @@ impl Blips {
 /// Picks blip types the game actually defines (an unknown type makes the game return no blip).
 fn resolve_types() -> Types {
     let all = ui::blip_types();
+    // Upgrade GT(a) test knob: `REVIVED_BLIP_TYPES_DUMP=<file>` writes every blip type hash the game has, one a
+    // line, to look for named ones (a letter or number marker) offline.
+    if let Some(path) = std::env::var_os("REVIVED_BLIP_TYPES_DUMP").filter(|p| !p.is_empty()) {
+        let mut hashes: Vec<u32> = all.iter().copied().collect();
+        hashes.sort_unstable();
+        let text: String = hashes.iter().map(|h| format!("{h:#010x}\n")).collect();
+        let _ = std::fs::write(path, text);
+    }
     let has = |name: &str| {
         let h = joaat(name);
         all.contains(&h).then_some(h)
@@ -319,6 +357,12 @@ fn resolve_types() -> Types {
         flash: has(FLASH),
         colours: COLOURS.iter().filter_map(|c| has(c)).collect(),
         count: all.len(),
+        green: has(COLOURS[0]),
+        letters: ['A', 'G', 'I', 'Z']
+            .into_iter()
+            .flat_map(letter_names)
+            .filter(|n| has(n).is_some())
+            .collect(),
         ..Types::default()
     };
     let forced = std::env::var("REVIVED_BLIP_TYPE").ok().and_then(|v| {
@@ -340,4 +384,17 @@ fn resolve_types() -> Types {
         t.foot_name = name;
     }
     t
+}
+
+#[cfg(test)]
+mod upgrade_tests {
+    use super::*;
+
+    #[test]
+    fn a_blip_is_named_with_the_first_letter_in_front() {
+        assert_eq!(label("Gosheto"), "(G) Gosheto");
+        assert_eq!(label(" ivan "), "(I) ivan");
+        assert_eq!(label("Жоро"), "(Ж) Жоро");
+        assert_eq!(label(""), "");
+    }
 }

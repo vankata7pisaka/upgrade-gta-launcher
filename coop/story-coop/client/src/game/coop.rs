@@ -10,9 +10,9 @@
 //! - **Mission-Aware AI Partner Binding**: Only binds/hides the single-player AI companion when
 //!   Friend is nearby (<= 150 m) AND the AI partner is actually active nearby/in-mission — never
 //!   drags a safehouse partner into a solo Jason/Lucia mission or across the map when roaming!
-//! - **Roaming Mission Marker Lock**: While Story Host is in a mission, optionally locks Story
-//!   Mission triggers on the roaming Partner (`g_MissionFlagByte`, toggleable in F8) while
-//!   hybrid area authority lets Partner roam Vice City & do ambient store robberies freely!
+//! - **Mission Marker Lock**: As long as somebody else is the Story Host, the Partner's game starts no
+//!   Story Mission of its own (`g_MissionFlagByte`, toggleable in F8): two missions at once, with both
+//!   players the same protagonist, failed each other. One that already runs is left alone.
 //! - **Stealth Wingman Mode**: Hides Partner's puppet from NPC collision/aggro on Host during
 //!   solo stealth missions so both can still run solo missions together.
 //! - **Pass the Torch (`/passhost`)**: Triggers autosave (via verified `PushAutosave` RVA) +
@@ -96,7 +96,7 @@ pub(super) fn mission_flag_active() -> bool {
     unsafe { std::ptr::read_volatile((base + RVA_MISSION_FLAG_BYTE) as *const u8) != 0 }
 }
 
-fn set_mission_flag_byte(val: u8) {
+pub(super) fn set_mission_flag_byte(val: u8) {
     if !BUILD_VERIFIED.load(Relaxed) {
         return;
     }
@@ -225,6 +225,8 @@ pub(super) struct CoopState {
     host_was_mission: bool,
     /// On Guest: whether *we* wrote `g_MissionFlagByte = 1` to block accidental mission starts while roaming.
     we_locked_mission_flag: bool,
+    /// On Guest: whether they were told so.
+    lock_told: bool,
     /// On Guest: whether local mission flag was active last tick (to warn once on accidental local mission).
     guest_local_mission_warned: bool,
     /// Last auto-reunite timestamp (cooldown so we never teleport-spam).
@@ -274,7 +276,7 @@ impl World {
         if !interactive {
             self.coop.non_interactive_since.get_or_insert_with(Instant::now);
         } else if let Some(since) = self.coop.non_interactive_since.take() {
-            if since.elapsed() >= Duration::from_secs(4) && !mission_flag_active() {
+            if since.elapsed() >= Duration::from_secs(4) && !self.own_mission() {
                 self.coop.host_initial_aligned = false;
                 self.coop.role_attempts = 0;
             }
@@ -331,6 +333,11 @@ impl World {
         } else {
             announce(std::iter::once("Only the Story Host can pass it on. Ask them to (F8 -> Story Co-op).".to_string()));
         }
+    }
+
+    /// A mission of this game, not the lock below.
+    fn own_mission(&self) -> bool {
+        mission_flag_active() && !self.coop.we_locked_mission_flag
     }
 
     fn release_mission_lock_if_held(&mut self) {
@@ -822,13 +829,20 @@ impl World {
         let cutscene = flags & mission_flags::CUTSCENE != 0;
         let has_wp = flags & mission_flags::HAS_WAYPOINT != 0;
 
-        // Roaming Mission Marker Lock: while Story Host is in a mission, block accidental Story Mission
-        // triggers on the non-Host Partner (toggleable in F8 if a store robbery needs mission_flag == 0).
-        let want_lock = active && COOP_LOCK_MISSIONS.load(Relaxed);
+        // Mission Marker Lock: the story is the Story Host's as long as they are here, not only while they are in a
+        // mission: a Partner who had begun one of their own by then went on with it alone, and one of the two failed.
+        // (Toggleable in F8 if a store robbery needs mission_flag == 0.)
+        let want_lock = COOP_LOCK_MISSIONS.load(Relaxed);
         if want_lock {
-            if !mission_flag_active() {
+            // (Not in a cutscene or a load: that may be a mission of this game about to begin.)
+            if !mission_flag_active() && INTERACTIVE.load(Relaxed) {
                 set_mission_flag_byte(1);
-                self.coop.we_locked_mission_flag = true;
+                if !std::mem::replace(&mut self.coop.we_locked_mission_flag, true) && !self.coop.lock_told {
+                    self.coop.lock_told = true;
+                    announce(std::iter::once(
+                        "The Story Host starts the missions, you play them together. To lead: F8 -> Story Co-op -> Pass Story Host".into(),
+                    ));
+                }
             }
         } else {
             self.release_mission_lock_if_held();
@@ -864,7 +878,7 @@ impl World {
         // Notify Guest when Story Host starts or finishes a mission.
         if active && !self.coop.host_was_mission {
             announce(std::iter::once(
-                "Story Mission started — stay near Host to play together, or drive away to roam & rob!".into(),
+                "The Story Host started a mission: go to them to play it together (F8 -> Reunite)".into(),
             ));
         } else if !active && self.coop.host_was_mission {
             announce(std::iter::once("Story Mission ended — syncing shared save...".to_string()));
@@ -876,7 +890,8 @@ impl World {
         let cutscene_ended = self.coop.host_was_cutscene && !cutscene;
         self.coop.host_was_cutscene = cutscene;
         let hosting_own_roam = AMBIENT_HOST.load(Relaxed) & 0x100 != 0;
-        if cutscene_ended && !hosting_own_roam && COOP_AUTO_REUNITE.load(Relaxed) {
+        // Nor out of a mission of their own, which failed by it.
+        if cutscene_ended && !hosting_own_roam && !self.own_mission() && COOP_AUTO_REUNITE.load(Relaxed) {
             if let Some(host) = peers.iter().find(|p| p.id == host_id) {
                 let here = unsafe { engine::position(local) };
                 if here.distance(host.at) > 120.0

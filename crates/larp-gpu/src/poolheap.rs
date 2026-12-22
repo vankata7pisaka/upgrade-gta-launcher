@@ -83,7 +83,8 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_FEATURE_D3D12_OPTIONS, D3D12_FEATURE_DATA_D3D12_OPTIONS, D3D12_HEAP_DESC, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
     D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES, D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES, D3D12_HEAP_FLAG_NONE,
     D3D12_HEAP_FLAGS, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESIDENCY_PRIORITY_HIGH, D3D12_RESOURCE_DESC,
-    D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_DIMENSION_TEXTURE3D, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+    D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_DIMENSION_TEXTURE3D,
+    D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
     D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_HEAP_TIER_2, D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE,
     D3D12_TILE_MAPPING_FLAG_NONE, D3D12_TILE_REGION_SIZE, D3D12_TILED_RESOURCE_COORDINATE,
     D3D12_TILED_RESOURCES_TIER_2, D3D12_TILED_RESOURCES_TIER_3, ID3D12Device1, ID3D12Heap, ID3D12Pageable, ID3D12Resource,
@@ -469,9 +470,10 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     // Tiles (module comment, "Tiled"): one heap of any resource, every tile
     // of a reserved texture mapped (3D textures need the third tier).
     let tier = options.TiledResourcesTier.0;
-    // (Measured on Windows NVIDIA only: AMD and Wine keep the placed layout
-    // until they are tried, CONTRIBUTING.md Rule 2.)
-    let tiled = alias_tiled() && one_heap && tier >= D3D12_TILED_RESOURCES_TIER_2.0 && !host.is_amd() && !crate::host::on_wine();
+    // Keep the original default on AMD. Opt in on a tested adapter via
+    // LARP_ALIAS_TILED=1. The feature checks still apply to every adapter.
+    let tiled = one_heap && tier >= D3D12_TILED_RESOURCES_TIER_2.0
+        && !crate::host::on_wine() && alias_tiled(host.is_amd());
     let mut ones: Vec<One> = Vec::new();
     let mut by_page: HashMap<[usize; 2], Vec<usize>> = HashMap::new();
     // Each member's pages, in address order, each once.
@@ -524,6 +526,20 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             spans,
         });
     }
+    // Log the main depth/colour target sizes once per layout. The output
+    // size alone does not say whether the game is rendering at 1:1.
+    let mut targets = BTreeMap::new();
+    for member in &ones {
+        let d = &member.desc;
+        if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && d.Width >= 640 && d.Height >= 360
+            && (d.Width * 9).abs_diff(u64::from(d.Height) * 16) <= 16 * 16
+        {
+            let pair = targets.entry((d.Width, d.Height)).or_insert((0usize, 0usize));
+            if (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL).0 != 0 { pair.0 += 1; }
+            if (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET).0 != 0 { pair.1 += 1; }
+        }
+    }
+    tracing::info!(?targets, tiled, "alias pool: 16:9 sizes (width, height) -> (depth, colour)");
     let mut shares: Vec<Vec<bool>> = vec![vec![false; ones.len()]; ones.len()];
     for there in by_page.values() {
         for &i in there {
@@ -962,16 +978,31 @@ pub(crate) fn report() {
     );
 }
 
-/// Whether the alias pool uses 64 KiB reserved/tiled resources (`#5693`) on
-/// supported GPUs (`LARP_ALIAS_TILED`: default on; `0` falls back to placed).
-fn alias_tiled() -> bool {
+fn tiled_requested(amd: bool, value: Option<&str>) -> bool {
+    match value.map(str::trim) {
+        Some("0") => false,
+        Some("1") => true,
+        _ => !amd,
+    }
+}
+
+#[test]
+fn amd_tiling_requires_an_explicit_opt_in() {
+    assert!(!tiled_requested(true, None));
+    assert!(!tiled_requested(true, Some("auto")));
+    assert!(tiled_requested(true, Some(" 1 ")));
+    assert!(tiled_requested(false, None));
+    for amd in [true, false] {
+        assert!(!tiled_requested(amd, Some("0")));
+    }
+}
+
+/// 64 KiB reserved resources. AMD uses the tested profile only on request.
+fn alias_tiled(amd: bool) -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("LARP_ALIAS_TILED")
-            .is_none_or(|v| v.to_str().map(str::trim) != Some("0"));
-        if !on {
-            tracing::info!("alias pool: tiled layout disabled (LARP_ALIAS_TILED=0); using placed heaps");
-        }
+        let on = tiled_requested(amd, std::env::var("LARP_ALIAS_TILED").ok().as_deref());
+        tracing::info!(amd, on, "alias pool: tiled layout (LARP_ALIAS_TILED)");
         on
     })
 }

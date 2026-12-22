@@ -97,6 +97,29 @@ pub(crate) fn class(pool: Pool) -> Class {
 /// The budget the launch asked for, in bytes; 0: the system's.
 static ASKED: AtomicU64 = AtomicU64::new(0);
 
+/// Opt in from the 8 GiB FSR profile only. The actual DXGI budget
+/// remains visible, including when the application is below it.
+pub(crate) fn fsr_guard() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("LARP_FSR_RECOVERY").is_ok_and(|s| s.trim() == "1"))
+}
+
+fn streaming_limits(f: Figures, guarded: bool) -> (bool, bool) {
+    // At "2 levels down" the first four pressure levels cannot shed
+    // another mip. Give the coarsest level time to act before paging.
+    let ahead = if guarded { 192 << 20 } else { 0 };
+    (f.used > f.target(), f.used > f.budget.saturating_sub(ahead))
+}
+
+#[test]
+fn pressure_can_precede_paging_without_changing_the_actual_budget() {
+    let sample = |used: u64| Figures { used: used << 20, budget: 6809 << 20, system: 6809 << 20 };
+    assert!(!streaming_limits(sample(6500), true).1);
+    assert!(streaming_limits(sample(6686), true).1);
+    assert!(!streaming_limits(sample(6686), false).1);
+    assert!(streaming_limits(sample(7822), false).1);
+}
+
 /// The launch names a budget of the card's memory (`larp run
 /// --card-budget`), in bytes: it takes the place of the system's where it
 /// is lower. Call before the title runs.
@@ -123,7 +146,8 @@ impl Figures {
     /// of it, at least [`MARGIN_LEAST`].
     /// (LarpCity PR #5691.)
     pub(crate) fn target(&self) -> u64 {
-        self.budget.saturating_sub((self.budget / 32).max(MARGIN_LEAST))
+        let margin = if fsr_guard() { 384 << 20 } else { MARGIN_LEAST };
+        self.budget.saturating_sub((self.budget / 32).max(margin))
     }
 
     /// The free space the streamed textures' heaps are held at while the
@@ -441,10 +465,14 @@ pub(crate) fn pressure_tick(frame: u64) {
     let refused = refused_total.saturating_sub(*seen);
     *seen = refused_total;
     let card = figures();
-    let card_over = card.is_some_and(|f| f.used > f.target());
-    let card_over_budget = card.is_some_and(|f| f.used > f.budget);
+    let guarded = fsr_guard();
+    let (card_over, card_over_budget) = card.map_or((false, false), |f| streaming_limits(f, guarded));
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
-    if frame % SUMMARY_FRAMES == 0 {
+    // With only 3 fps the ordinary report is five minutes old.
+    static LAST_MS: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    if frame % SUMMARY_FRAMES == 0 || (guarded && now.saturating_sub(LAST_MS.load(Relaxed)) >= 15_000) {
+        LAST_MS.store(now, Relaxed);
         summary(p.level, used, budget, refused);
     }
     if let Some(level) = p.step(Sample { refused, pool_milli, card_over, card_over_budget }) {
@@ -455,7 +483,8 @@ pub(crate) fn pressure_tick(frame: u64) {
             budget_mb = budget >> 20,
             refused,
             card_over,
-            card_over_budget,
+            card_over_budget = card.is_some_and(|f| f.used > f.budget),
+            early_pressure = guarded && card_over_budget,
             "streaming pressure: far streamed textures thinned to level {level} of {EMERGENCY_PRESSURE} (0: as the title \
              chooses); the nearest keep their detail longest"
         );

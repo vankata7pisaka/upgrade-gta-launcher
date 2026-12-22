@@ -72,6 +72,22 @@ pub struct Scene {
     pub can_skip: bool,
 }
 
+/// Upgrade GT(a): what happened to a player's car that its own game doesn't know: another player shot at it, or (said by
+/// the player whose car it is) it blew up.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CarHit {
+    /// The player whose car it is, and its model (they may be in another one by now).
+    pub car: u8,
+    pub model: u32,
+    /// What it lost: doors, tyres and windows (a bit each), and body and engine health (of 250).
+    pub doors: u8,
+    pub tyres: u8,
+    pub windows: u8,
+    pub body: u8,
+    pub engine: u8,
+    pub boom: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Story {
     /// Every mission marker there is now (an empty list takes them all off).
@@ -83,6 +99,7 @@ pub enum Story {
     Scene(Scene),
     /// This player wants to skip the cutscene `name`.
     SkipVote { name: u32 },
+    CarHit(CarHit),
 }
 
 impl Story {
@@ -98,7 +115,7 @@ impl Story {
             Story::Marks(m) => m.iter().all(|m| place(&m.at) && m.radius.is_finite() && (0.0..20_000.0).contains(&m.radius)),
             Story::Door(d) => place(&d.at) && (-100..=100).contains(&d.open),
             Story::Scene(s) => s.name == 0 || (place(&s.at) && s.rot.iter().all(|c| c.is_finite() && c.abs() <= 1.01) && s.pos_ms < 3_600_000),
-            Story::Objective { .. } | Story::Radio(_) | Story::SkipVote { .. } => true,
+            Story::Objective { .. } | Story::Radio(_) | Story::SkipVote { .. } | Story::CarHit(_) => true,
         }
     }
 
@@ -157,6 +174,14 @@ impl Story {
                 w.u8(6);
                 w.u32(*name);
             }
+            Story::CarHit(h) => {
+                w.u8(7);
+                w.u8(h.car);
+                w.u32(h.model);
+                for part in [h.doors, h.tyres, h.windows, h.body, h.engine, u8::from(h.boom)] {
+                    w.u8(part);
+                }
+            }
         }
     }
 
@@ -200,6 +225,16 @@ impl Story {
                 }),
             },
             6 => Story::SkipVote { name: r.u32()? },
+            7 => Story::CarHit(CarHit {
+                car: r.u8()?,
+                model: r.u32()?,
+                doors: r.u8()?,
+                tyres: r.u8()?,
+                windows: r.u8()?,
+                body: r.u8()?,
+                engine: r.u8()?,
+                boom: r.u8()? != 0,
+            }),
             _ => return Err(Error::BadValue("story message")),
         })
     }
@@ -251,6 +286,7 @@ mod tests {
             Story::Scene(scene),
             Story::Scene(Scene::default()),
             Story::SkipVote { name: 5 },
+            Story::CarHit(CarHit { car: 2, model: 0xFB88_898F, doors: 1, tyres: 48, windows: 63, body: 128, engine: 250, boom: true }),
         ] {
             assert!(what.is_sane());
             assert_eq!(there_and_back(what.clone()), what);

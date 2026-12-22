@@ -144,9 +144,14 @@ fn asked_for() -> u64 {
 /// The scale asked for, as the console can take it: the title asserts
 /// (`+0x2219650`) on a Series S rendering at the output's size (Native /
 /// DLAA), so there a native scale is answered as Quality (0.667).
+/// With the title patched to keep a HUD depth of its own at a native size
+/// ([`allow_native_on_series_s`]) the scale is taken as it is.
 fn asked_scale() -> f32 {
     let scale = f32::from_bits(ASKED_SCALE.load(Relaxed));
-    if scale >= NATIVE && crate::console::current() == crate::console::Console::SeriesS {
+    if scale >= NATIVE
+        && crate::console::current() == crate::console::Console::SeriesS
+        && !NATIVE_ON_SERIES_S.load(Relaxed)
+    {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
             tracing::warn!("upscaler: Native / DLAA is not supported on Series S; Quality (0.667) is used instead");
@@ -159,6 +164,21 @@ fn asked_scale() -> f32 {
 /// A render-to-output ratio at or above this is native (DLAA): as
 /// [`perf_quality`] tells it.
 const NATIVE: f32 = 0.98;
+
+/// The title is patched for a native render size on a Series S.
+static NATIVE_ON_SERIES_S: AtomicBool = AtomicBool::new(false);
+
+/// The title is patched for a native render size on a Series S (a HUD depth
+/// of its own size, `larp_ultrawide`): [`asked_scale`] answers it. Before the
+/// title runs.
+pub fn allow_native_on_series_s() {
+    NATIVE_ON_SERIES_S.store(true, Relaxed);
+}
+
+/// Whether [`allow_native_on_series_s`] was asked for in this run.
+pub fn native_on_series_s() -> bool {
+    NATIVE_ON_SERIES_S.load(Relaxed)
+}
 
 /// Asks for an upscaler: [`OWN`], [`DLSS`] or [`FSR`]; `None` (or any other
 /// number) for the default. From any thread, taken at the title's frame
@@ -320,6 +340,10 @@ pub fn answers() -> bool {
 pub fn render_size(width: i32, height: i32) -> (i32, i32) {
     let scale = f64::from(f32::from_bits(taken() as u32));
     let side = |output: i32| {
+        // 1:1 is the output's own size, as the title's own path has it there.
+        if scale >= f64::from(NATIVE) && NATIVE_ON_SERIES_S.load(Relaxed) {
+            return output;
+        }
         let lines = (f64::from(output) * scale / f64::from(GRID) + 0.5).floor() as i32;
         lines.min(output / GRID).max(1) * GRID
     };

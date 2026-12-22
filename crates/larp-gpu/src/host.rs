@@ -375,10 +375,12 @@ pub(crate) enum CopyClass {
     Taken = 2,
     /// Pieces' bytes (`crate::pieces`, [`Host::pieces_send`]).
     Pieces = 3,
+    /// The lists' scratch memory ([`scratch_twins`], [`Host::scratch_send`]).
+    Scratch = 4,
 }
 
 /// How many [`CopyClass`]es there are.
-const COPY_CLASSES: usize = 4;
+const COPY_CLASSES: usize = 5;
 
 /// A copy the copy queue makes ([`Host::copy_send`]): `len` bytes from
 /// `offset` of upload buffer `from` to offset `at` of buffer `to` in the
@@ -503,10 +505,10 @@ pub(crate) fn copy_line(frames: f64) {
     let n = |v: u64| v as f64 / frames;
     let mb = |v: u64| v as f64 / 1e6 / frames;
     let class = |k: CopyClass| (n(c[2 * k as usize]), mb(c[2 * k as usize + 1]));
-    let [h, o, t, w] = [CopyClass::Heap, CopyClass::Object, CopyClass::Taken, CopyClass::Pieces].map(class);
+    let [h, o, t, w, s] = [CopyClass::Heap, CopyClass::Object, CopyClass::Taken, CopyClass::Pieces, CopyClass::Scratch].map(class);
     tracing::debug!(
         "the copy queue per frame: copies sent (MB) of the fed graphics heap {:.1} ({:.2}), of buffer objects {:.1} \
-         ({:.2}), of taken buffers {:.1} ({:.2}), of pieces {:.1} ({:.2}); {:.1} lists, {:.1} fence \
+         ({:.2}), of taken buffers {:.1} ({:.2}), of pieces {:.1} ({:.2}), of the lists' scratch memory {:.1} ({:.2}); {:.1} lists, {:.1} fence \
          signals; host submissions put behind it {:.1}, of them {:.1} it had not reached",
         h.0,
         h.1,
@@ -516,6 +518,8 @@ pub(crate) fn copy_line(frames: f64) {
         t.1,
         w.0,
         w.1,
+        s.0,
+        s.1,
         n(c[COPY_LIST_COUNT]),
         n(c[COPY_SIGNAL_COUNT]),
         n(waits[0]),
@@ -2904,9 +2908,17 @@ impl Drop for Counted {
 /// A chunk of upload memory for lists' scratch data: the buffer, its
 /// mapping and its host GPU address.
 struct Chunk {
+    /// What the card reads.
     buffer: ID3D12Resource,
+    /// Where the CPU writes: `buffer`'s mapping, or `up`'s.
     data: usize,
     gpu: u64,
+    /// With [`scratch_twins`]: `buffer` is in the card's memory out of the
+    /// CPU's reach, and this upload buffer of the same size holds the bytes
+    /// the copy queue takes to it at each submission ([`Host::scratch_send`]).
+    up: Option<ID3D12Resource>,
+    /// The bytes handed out of it since a list took it, from its start.
+    used: u64,
     /// In a GPU upload heap ([`SCRATCH_ON_CARD`]): the card may copy into it
     /// ([`fill_late`]); an upload heap's buffer may only be read.
     card: bool,
@@ -2939,6 +2951,9 @@ const SCRATCH_CHUNK: u64 = 4 << 20;
 /// lists put a few constants or a rectangle's corners there, and every
 /// list that did took 4 MiB of the PC's memory for it.
 const SCRATCH_FIRST: u64 = 256 << 10;
+/// The chunks after the first with [`scratch_twins`], where each takes as
+/// much of the card's memory.
+const SCRATCH_TWIN: u64 = 1 << 20;
 /// The most bytes of chunks kept while no list holds them.
 const SPARE_MOST: u64 = 128 << 20;
 
@@ -2969,6 +2984,23 @@ const SPARE_MOST: u64 = 128 << 20;
 ///
 /// Scratch chunks made in the card's memory, and their bytes.
 pub(crate) static SCRATCH_ON_CARD: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Whether scratch chunks have a twin in the card's memory where the CPU
+/// cannot map that memory (no large BAR: Resizable BAR off in the firmware):
+/// the CPU writes the upload buffer, the copy queue takes what was written to
+/// the twin ahead of the submission, and shaders read the twin. Without it
+/// every draw and dispatch reads its tables and constants over the bus, one
+/// after the other, before it can start: a cost by command, not by pixel.
+/// `LARP_SCRATCH_TWINS=0` turns it off.
+pub(crate) fn scratch_twins() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = !std::env::var("LARP_SCRATCH_TWINS").is_ok_and(|v| matches!(v.trim(), "0" | "off"));
+        let on = asked && host().is_some_and(|host| !host.card_mapped_supported());
+        tracing::info!(on, "list scratch: written by the CPU, copied to the card's memory (LARP_SCRATCH_TWINS)");
+        on
+    })
+}
 
 /// A buffer of `size` bytes for scratch memory: in the card's memory
 /// ([`SCRATCH_ON_CARD`]) if the host can, else upload memory.
@@ -3024,10 +3056,18 @@ fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
         ALIVE[3].fetch_sub(1, Ordering::Relaxed);
         ALIVE[4].fetch_sub(size, Ordering::Relaxed);
         ALIVE[5].fetch_add(1, Ordering::Relaxed);
-        return Some(chunk);
+        return Some(Chunk { used: 0, ..chunk });
     }
     let (buffer, data) = scratch_buffer(host, size)?;
     name(&buffer, || "list scratch".into());
+    let twin = if scratch_twins() { host.uav_buffer(Pool::Bind, size) } else { None };
+    let (buffer, up) = match twin {
+        Some(twin) => {
+            name(&twin, || "list scratch, the card's".into());
+            (twin, Some(buffer))
+        }
+        None => (buffer, None),
+    };
     // SAFETY: a live buffer.
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };
     // SAFETY: as above; a plain query.
@@ -3041,6 +3081,8 @@ fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
         buffer,
         data: data as usize,
         gpu,
+        up,
+        used: 0,
         card,
     })
 }
@@ -7618,6 +7660,34 @@ impl Host {
         COPIES_UNSIGNALLED.store(true, Ordering::Relaxed);
     }
 
+    /// Ahead of submission `number`'s lists `runs`, once every fill of their
+    /// scratch memory is done: what was handed out of each chunk goes to its
+    /// twin in the card's memory ([`scratch_twins`]), on the copy queue. A
+    /// list holds its chunks until its submissions have run.
+    fn scratch_send(&self, number: u64, runs: &[&HostList]) {
+        let mut copies: Vec<CopyUp> = Vec::new();
+        for list in runs {
+            if !list.has_dirty(DIRTY_SCRATCH) {
+                continue;
+            }
+            let scratch = list.scratch.lock().unwrap_or_else(|e| e.into_inner());
+            copies.extend(scratch.chunks.iter().filter_map(|(chunk, _)| {
+                let from = chunk.up.clone().filter(|_| chunk.used != 0)?;
+                Some(CopyUp { class: CopyClass::Scratch, to: chunk.buffer.clone(), from, offset: 0, at: 0, len: chunk.used })
+            }));
+        }
+        // And the tables every view's use reads (`crate::twintable`); a view
+        // heap can go before this submission has run, so they are kept.
+        let tables = copies.len();
+        crate::twintable::take(|to, from, at, len| {
+            copies.push(CopyUp { class: CopyClass::Scratch, to: to.clone(), from: from.clone(), offset: at, at, len });
+        });
+        self.copy_send(number, &copies);
+        for copy in copies.drain(tables..) {
+            retire((copy.to, copy.from));
+        }
+    }
+
     /// Signals [`Host::copy_fence`] once behind any unsignalled copy-queue
     /// work so [`Host::copy_queue`] can advance and signal concurrently with
     /// CPU submission preparation. Called under the submission lock, as
@@ -10672,6 +10742,8 @@ impl Host {
         if crate::heapfeed::queued() {
             self.heap_send(this_submission, prelude_sends.as_mut());
         }
+        // The lists' scratch memory: every fill of it is done.
+        self.scratch_send(this_submission, runs);
         // `LARP_HEAP_DIRECT` / `LARP_OBJECT_DIRECT`: past the last take of
         // queued heap copies and object uploads, cut this submission so writes
         // in place decided before it land before the GPU sees it.
@@ -12698,6 +12770,8 @@ impl HostList {
         if s.current == s.chunks.len() {
             let size = if s.chunks.is_empty() && len <= SCRATCH_FIRST {
                 SCRATCH_FIRST
+            } else if len <= SCRATCH_TWIN && scratch_twins() {
+                SCRATCH_TWIN
             } else {
                 SCRATCH_CHUNK
             };
@@ -12706,7 +12780,10 @@ impl HostList {
             s.used = 0;
             at = 0;
         }
-        let (data, gpu) = (s.chunks[s.current].0.data, s.chunks[s.current].0.gpu);
+        let current = s.current;
+        let chunk = &mut s.chunks[current].0;
+        chunk.used = at + len;
+        let (data, gpu) = (chunk.data, chunk.gpu);
         s.used = at + len;
         let place = place.then(|| (lent(&s.chunks[s.current].0.buffer), at));
         Some((place, gpu + at, (data + at as usize) as *mut u8))

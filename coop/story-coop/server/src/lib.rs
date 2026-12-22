@@ -821,6 +821,8 @@ impl Server {
                         self.story_host_id == Some(id)
                     } else if matches!(what, Story::SkipVote { .. }) {
                         true
+                    } else if matches!(&what, Story::CarHit(h) if h.car != id && !self.players.contains_key(&h.car)) {
+                        false
                     } else {
                         self.players.get_mut(&id).is_some_and(|p| p.story.take(now_us, combat::STORY_RATE, combat::STORY_BURST))
                     };

@@ -74,6 +74,8 @@
 //! steps aside meanwhile, and DLSS does not take over.
 
 use std::collections::VecDeque;
+#[path = "fsr_recovery.rs"]
+mod fsr_recovery;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, OnceLock};
 use std::time::{Duration, Instant};
@@ -1616,7 +1618,13 @@ pub(crate) fn present(
         // Intel's swap chain generates (`crate::xefg`): one generator at a time.
         return false;
     }
-    let target = wanted();
+    let mut target = wanted();
+    // Keep the user's choice intact while the existing off/on path drains
+    // AMD's interpolation context and later constructs a fresh one.
+    let requested = target.0 == Generator::Fsr && target.1 > 0;
+    if fsr_recovery::suspend(requested) {
+        target.1 = 0;
+    }
     // DLSS: Streamline generates, presents and paces.
     if target.0 == Generator::Dlss {
         {
@@ -1642,6 +1650,9 @@ pub(crate) fn present(
         return false;
     }
     let _zone = larp_tracy::zone!("frame generation: present");
+    if requested && target.1 == 0 && let Some(p) = presenting.as_ref() {
+        p.pause_fsr_proxy();
+    }
     let each = switch(&mut presenting, host, swap_chain, (window, format), target);
     if each == 0 {
         return false;

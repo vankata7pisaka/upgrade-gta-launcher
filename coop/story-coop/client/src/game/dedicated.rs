@@ -21,6 +21,8 @@ mod record;
 mod objects;
 #[path = "trainer.rs"]
 mod trainer;
+#[path = "car_hits.rs"]
+mod car_hits;
 #[path = "coop.rs"]
 mod coop;
 #[path = "mine.rs"]
@@ -832,6 +834,8 @@ struct World {
     veh_status_want: BTreeMap<u16, [u8; 6]>,
     veh_status_heard: damage::Heard,
     veh_status_have: BTreeMap<usize, [u8; 6]>,
+    /// Upgrade GT(a): what our fire does to the others' cars.
+    car_hits: car_hits::CarHits,
     /// A116: shots played this tick (body, where), and the NPCs sent running (entity id, when).
     scares: Vec<(usize, Vec3)>,
     /// A116: remote players' bodies that aim a gun right now (body, where, heading).
@@ -1865,6 +1869,7 @@ impl World {
             self.together_tick(local, peers);
             self.npc_combat_host(local);
             self.npc_combat_apply(local);
+            self.car_hits_tick(local);
             self.veh_status_tick(local);
             self.veh_preset_tick();
             // A111: is the local player thrown about? On foot, a jump of more than 1.5 m between two ticks or
@@ -3094,9 +3099,12 @@ impl World {
             }
         }
         let extent = self.extent.unwrap_or([1920.0, 1080.0]);
+        // Upgrade GT(a): no world tags over the pause menu or the map (they were placed from the world camera
+        // behind it, e.g. on the map's side bar).
+        let game_menu = super::pause::menu_open();
         let mut marks: Vec<(u8, Mark)> = peers
             .iter()
-            .filter(|p| !self.menu.hide_tags && self.actors.get(&p.id).is_some_and(|a| a.dressed))
+            .filter(|p| !self.menu.hide_tags && !game_menu && self.actors.get(&p.id).is_some_and(|a| a.dressed))
             .filter_map(|p| Some((p.id, mark(p)?)))
             .collect();
         declutter(&mut marks, peers);
@@ -4897,7 +4905,12 @@ impl World {
         for (car, bits) in wants {
             let have = self.veh_status_have.get(&car).copied().unwrap_or(VEH_PRISTINE);
             if have != bits {
+                // What we did to it since the last look is told first: set to what its player last said, it was lost.
+                for id in self.car_hits_players(car) {
+                    self.car_hits_look(&n, id);
+                }
                 unsafe { n.apply(car, have, bits) };
+                self.car_hits_reset(&n, car);
                 self.veh_status_have.insert(car, bits);
                 VEH_STATUS_APPLIED.fetch_add(1, Relaxed);
             }

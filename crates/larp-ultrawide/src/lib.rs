@@ -43,7 +43,7 @@ pub struct Started {
 /// title's folder, for the version check (its `MicrosoftGame.Config`).
 /// Call once, before the title is mapped.
 pub fn start(dir: PathBuf, game_dir: Option<PathBuf>) -> Started {
-    start_with(dir, game_dir, None)
+    start_with(dir, game_dir, None, false)
 }
 
 /// [`start`], hosted by VODKA (its change to the vendored code): the
@@ -56,12 +56,12 @@ pub fn start(dir: PathBuf, game_dir: Option<PathBuf>) -> Started {
 /// aspect and UI patches are made. `res` (VODKA's Resolution option asking
 /// for a size the title does not list): that size, in place of the ini's
 /// res_x/res_y and auto_res.
-pub fn start_hosted(dir: PathBuf, game_dir: Option<PathBuf>, ini: bool, res: Option<(u32, u32)>) -> Started {
-    start_with(dir, game_dir, Some((ini, res)))
+pub fn start_hosted(dir: PathBuf, game_dir: Option<PathBuf>, ini: bool, res: Option<(u32, u32)>, native: bool) -> Started {
+    start_with(dir, game_dir, Some((ini, res)), native)
 }
 
 /// [`start`] (`hosted` `None`) or [`start_hosted`] (`Some((ini, res))`).
-fn start_with(dir: PathBuf, game_dir: Option<PathBuf>, hosted: Option<(bool, Option<(u32, u32)>)>) -> Started {
+fn start_with(dir: PathBuf, game_dir: Option<PathBuf>, hosted: Option<(bool, Option<(u32, u32)>)>, native: bool) -> Started {
     let _ = std::fs::create_dir_all(&dir);
     let _ = sys::DIR.set(dir.clone());
     if let Some(game) = game_dir
@@ -70,10 +70,13 @@ fn start_with(dir: PathBuf, game_dir: Option<PathBuf>, hosted: Option<(bool, Opt
         set_env("VICTORY_GAME_DIR", &game.to_string_lossy());
     }
     patches::restore_exe();
-    let o = match hosted {
+    let mut o = match hosted {
         Some((ini, res)) => options::hosted(ini.then(|| options::options_with(res.is_none())), res),
         None => options::options(),
     };
+    if native {
+        o.disable_upscaling = options::DisableUpscaling::Full;
+    }
     if o.disable_upscaling != options::DisableUpscaling::Off {
         set_env("VICTORY_RENDER_SCALE", "1");
     }

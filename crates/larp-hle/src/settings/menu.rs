@@ -150,11 +150,13 @@ fn pick(index: usize) -> Pick {
 
 /// Whether the menu leaves out choice `index` (as [`index`] counts) of
 /// `def`: Native / DLAA on a Series S, where the title asserts at a native
-/// render size (`larp_gpu::dlss` answers it as Quality there anyway).
+/// render size (`larp_gpu::dlss` answers it as Quality there anyway), unless
+/// this run patched the title for it.
 fn hidden(def: &larp_game::settings::Setting, index: usize) -> bool {
     matches!(def.target, Target::UpscalerScale)
         && pick(index).is_some_and(|i| def.choices[i].value >= 0.98)
         && larp_gpu::console::current() == larp_gpu::console::Console::SeriesS
+        && !larp_gpu::dlss::native_on_series_s()
 }
 
 /// The next choice from `from` by `step` (1 or `n - 1`) of `n`, past those
@@ -671,7 +673,7 @@ fn act_on(s: &mut State, act: u32) {
 
 /// The file's value of option `o` becomes `to`: written to the file at
 /// once, and given to the title at once or at the next start.
-fn change(s: &mut State, o: usize, to: Pick) {
+pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     let opt = &mut s.opts[o];
     if opt.wanted == to {
         return;

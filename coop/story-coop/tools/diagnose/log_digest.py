@@ -10,9 +10,16 @@ the client log. User folders and IPv4 addresses are blanked.
 
 The repo takes words, hashes, addresses and numbers, never raw logs: paste this digest, not the files.
 """
+
 import io, os, re, sys, zipfile
 
-CLIENT = ("revived-lan-client.log", "client.log", "client-2.log", "revived.log", "revived-2.log")
+CLIENT = (
+    "revived-lan-client.log",
+    "client.log",
+    "client-2.log",
+    "revived.log",
+    "revived-2.log",
+)
 LARP = ("play.log.err", "play-2.log.err", "play.log", "play-2.log")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -30,14 +37,18 @@ def sources(path):
             for n in sorted(z.namelist()):
                 base = n.rsplit("/", 1)[-1]
                 if base in CLIENT + LARP:
-                    yield n.rsplit("/", 1)[0] or ".", base, z.read(n).decode("utf-8", "replace")
+                    yield n.rsplit("/", 1)[0] or ".", base, z.read(n).decode(
+                        "utf-8", "replace"
+                    )
         return
     for root, _, files in sorted(os.walk(path)):
         if root.count(os.sep) - path.count(os.sep) > 3:
             continue
         for base in sorted(files):
             if base in CLIENT + LARP:
-                with io.open(os.path.join(root, base), encoding="utf-8", errors="replace") as f:
+                with io.open(
+                    os.path.join(root, base), encoding="utf-8", errors="replace"
+                ) as f:
                     yield os.path.relpath(root, path), base, f.read()
 
 
@@ -45,14 +56,37 @@ def client_digest(text):
     lines = [scrub(l) for l in text.splitlines()]
     out = []
     ver = next((l for l in lines if "ReVIved " in l and " loaded from " in l), None)
-    out.append("version: " + (re.sub(r" loaded from .*\\", lambda m: " loaded from ...\\", ver) if ver else "not found"))
-    stamps = [float(m.group(1)) for l in lines for m in [re.match(r"\[\s*(\d+\.\d+)\]", l)] if m]
-    out.append(f"client log: {len(lines)} lines, last line at {stamps[-1]:.0f} s" if stamps else f"client log: {len(lines)} lines")
+    out.append(
+        "version: "
+        + (
+            re.sub(r" loaded from .*\\", lambda m: " loaded from ...\\", ver)
+            if ver
+            else "not found"
+        )
+    )
+    stamps = [
+        float(m.group(1))
+        for l in lines
+        for m in [re.match(r"\[\s*(\d+\.\d+)\]", l)]
+        if m
+    ]
+    out.append(
+        f"client log: {len(lines)} lines, last line at {stamps[-1]:.0f} s"
+        if stamps
+        else f"client log: {len(lines)} lines"
+    )
     for key in ("dedicated:", "budget:", "frame ticks:", "rtt "):
         last = next((l for l in reversed(lines) if key in l), None)
         if last:
             out.append("last " + key.strip(": ") + ": " + last[:400])
-    for word in ("panic", "disconnected", "timed out", "please update", "name taken", "connection lost"):
+    for word in (
+        "panic",
+        "disconnected",
+        "timed out",
+        "please update",
+        "name taken",
+        "connection lost",
+    ):
         hits = [l for l in lines if word in l.lower()]
         if hits:
             out.append(f"'{word}' lines: {len(hits)}, last: {hits[-1][:300]}")
@@ -64,14 +98,22 @@ def client_digest(text):
 def larp_digest(text):
     lines = [scrub(l) for l in text.splitlines()]
     out = [f"larp output: {len(lines)} lines"]
-    starts = [i for i, l in enumerate(lines) if l.startswith("larp: ") and "exception" in l]
-    gpu = [l for l in lines if l.startswith("larp: host GPU failure") or l.startswith("[advisor]")]
+    starts = [
+        i for i, l in enumerate(lines) if l.startswith("larp: ") and "exception" in l
+    ]
+    gpu = [
+        l
+        for l in lines
+        if l.startswith("larp: host GPU failure") or l.startswith("[advisor]")
+    ]
     for l in gpu[:4]:
         out.append(l[:420])
     if not starts and any(l.startswith("larp: host GPU failure") for l in gpu):
         return out
     if not starts:
-        out.append("no exception reported by larp (a hang, a close, or a crash larp did not catch)")
+        out.append(
+            "no exception reported by larp (a hang, a close, or a crash larp did not catch)"
+        )
         out.append("last 3 lines: " + " / ".join(l[:160] for l in lines[-3:]))
         return out
     out.append(f"exception lines: {len(starts)}")

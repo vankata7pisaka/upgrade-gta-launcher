@@ -1426,6 +1426,59 @@ impl World {
                     crate::game::IN_WORLD_STRICT.store(on, Relaxed);
                     format!("in_world strict (old rule) = {on}")
                 }
+                // Upgrade GT(a): every marker on this game's map, as the shared mission markers see them.
+                "blips" => {
+                    let lines = self.blips_dump();
+                    let n = lines.len();
+                    self.cmd.log.extend(lines);
+                    format!("{n} markers, mission flag {}", coop::mission_flag_active())
+                }
+                "flag" => {
+                    let on = a == Some("1");
+                    coop::set_mission_flag_byte(u8::from(on));
+                    format!("mission flag {on}")
+                }
+                // `wrecks [LABEL]`: the six nearest cars, how whole they are and whether something is blowing up there.
+                "wrecks" => {
+                    let here = engine::position(local);
+                    let mine = engine::ped_vehicle(local);
+                    let mut near: Vec<(f32, usize)> = engine::Pool::Vehicles.live().into_iter().map(|c| (engine::position(c).distance(here), c)).collect();
+                    near.sort_by(|x, y| x.0.total_cmp(&y.0));
+                    let parts = VehNatives::get(self);
+                    for (d, c) in near.into_iter().take(6) {
+                        let (h, max) = engine::health_and_max(c);
+                        let at = engine::position(c);
+                        let going_off = cmd::call(&g::IS_EXPLOSION_IN_SPHERE, Args::new().i32(-1).vec3(at).f32(5.0), 1).bool();
+                        let of = self.cars.iter().find(|(_, k)| k.ptr == c).map(|(id, _)| *id);
+                        self.cmd.log.push(format!(
+                            "car: label={} {:08x} at=({:.1},{:.1},{:.1}) d={d:.1} health={h:.2}/{max:.2} parts={:?} explosion={going_off} mine={} player={of:?} settled={}",
+                            a.unwrap_or("-"), engine::model_of(c) as u32, at.x, at.y, at.z, parts.as_ref().map(|n| n.read(c)), mine == Some(c), !world_pending(c)
+                        ));
+                    }
+                    "logged".into()
+                }
+                // `boom KIND [mine|player] [DAMAGE]`: an explosion under the nearest other car, ours, or another player's.
+                "boom" => {
+                    let kind: u32 = a.and_then(|v| v.parse().ok()).unwrap_or(0);
+                    let scale: f32 = c.and_then(|v| v.parse().ok()).unwrap_or(1.0);
+                    let here = engine::position(local);
+                    let mine = engine::ped_vehicle(local);
+                    let car = match b {
+                        Some("mine") => mine,
+                        Some("player") => self.cars.values().find(|k| k.live()).map(|k| k.ptr),
+                        _ => engine::Pool::Vehicles.live().into_iter().filter(|k| Some(*k) != mine)
+                            .min_by(|x, y| engine::position(*x).distance(here).total_cmp(&engine::position(*y).distance(here))),
+                    };
+                    match car {
+                        Some(car) => {
+                            let at = engine::position(car);
+                            self.last_local_shot = Some(Instant::now()); // as if we had fired
+                            cmd::call(&g::ADD_EXPLOSION, Args::new().vec3(at).u32(kind).u32(0).f32(scale).bool(true).bool(false).f32(1.0), 0);
+                            format!("kind {kind} at {:08x}, {:.1} m away", engine::model_of(car) as u32, at.distance(here))
+                        }
+                        None => "no such car".into(),
+                    }
+                }
                 "kill" => {
                     set_health(local, 0.0);
                     "health set to 0".into()
