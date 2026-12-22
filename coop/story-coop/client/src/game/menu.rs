@@ -115,6 +115,8 @@ pub struct Menu {
     pub open: bool,
     pub hide_tags: bool,
     saved: Option<Vec3>,
+    /// "Skip this mission" was pressed once.
+    skip_asked: Option<Instant>,
     /// A long teleport waiting for the destination's collision to load (A74): (where, since, height known).
     travel: Option<(Vec3, Instant, bool)>,
     message: String,
@@ -551,6 +553,7 @@ enum Op {
     SavePos,
     ReturnPos,
     CoopReunite,
+    CoopSkipMission,
     CoopPassHost,
     CoopSwap,
     CoopStealth,
@@ -1282,6 +1285,17 @@ impl Menu {
                 crate::game::COOP_REUNITE_REQ.store(true, std::sync::atomic::Ordering::Release);
                 Some("Reuniting with partner...".into())
             }
+            Op::CoopSkipMission => {
+                // Twice: one press too many in this list and a mission nobody has played is passed for good.
+                let again = self.skip_asked.take().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(6));
+                if again {
+                    crate::game::COOP_SKIP_MISSION_REQ.store(true, std::sync::atomic::Ordering::Release);
+                    None
+                } else {
+                    self.skip_asked = Some(std::time::Instant::now());
+                    Some("Press once more to pass this mission without playing it".into())
+                }
+            }
             Op::CoopPassHost => {
                 crate::game::COOP_PASSHOST_REQ.store(true, std::sync::atomic::Ordering::Release);
                 Some("Passing Story Host...".into())
@@ -1299,7 +1313,7 @@ impl Menu {
                 let prev = crate::game::COOP_LOCK_MISSIONS.load(std::sync::atomic::Ordering::Relaxed);
                 let next = !prev;
                 crate::game::COOP_LOCK_MISSIONS.store(next, std::sync::atomic::Ordering::Relaxed);
-                Some(format!("Only the Story Host starts missions: {}", if next { "on" } else { "off" }))
+                Some(format!("Missions only together: {}", if next { "on" } else { "off" }))
             }
             Op::CoopSaveNow => {
                 crate::game::COOP_SAVE_NOW_REQ.store(true, std::sync::atomic::Ordering::Release);
@@ -1389,9 +1403,10 @@ impl Menu {
                         row("Keep this car in slot 2", Kind::Act, slots[1].clone(), "Your second own car slot.", Op::CarStore(1)),
                         row("Take out slot 2", Kind::Act, slots[1].clone(), "Your slot 2 car appears next to you and you get in.", Op::CarTake(1)),
                         row("Reunite with Partner", Kind::Act, "", "Teleport next to your partner, or hop straight into their vehicle.", Op::CoopReunite),
-                        row("Pass Story Host to Partner", Kind::Act, "", "For Lucia/Jason-only missions: saves & hands Story Host to your partner so they lead natively!", Op::CoopPassHost),
+                        row("Skip this mission", Kind::Act, "", "Story Host: the mission that is on counts as passed, by the game's own pass. For chapters you already know. Press twice; save to another slot first.", Op::CoopSkipMission),
+                        row("Pass Story Host to Partner", Kind::Act, "", "For Lucia/Jason-only missions: saves & hands Story Host to your partner, who then loads the save again (pause menu) to start missions.", Op::CoopPassHost),
                         row("Stealth Wingman (Solo Stealth)", Kind::Toggle(stealth), "", "Ghost your body on Host during solo stealth missions so guards ignore you while you tag along.", Op::CoopStealth),
-                        row("Only the Story Host starts missions", Kind::Toggle(lock_missions), "", "Two missions at once fail each other: the Partner's game starts none of its own (turn off if a store robbery needs it).", Op::CoopLockMissions),
+                        row("Missions only together", Kind::Toggle(lock_missions), "", "The Story Host starts the missions, and only with the Partner within 60 m. The Partner helps and starts none.", Op::CoopLockMissions),
                         row("Swap Jason / Lucia", Kind::Act, "", "Quickly swap Jason <-> Lucia roles (/swap).", Op::CoopSwap),
                         row("Sync Shared Save Now", Kind::Act, "", "Story Host: upload current save now. Partner: download latest revision.", Op::CoopSaveNow),
                         row("Watch the host's cutscenes", Kind::Toggle(crate::game::COOP_SHARED_SCENES.load(std::sync::atomic::Ordering::Relaxed)), "", "Partner: mission cutscenes play on your screen too while you are near the host. Turn off if one makes your game stop.", Op::CoopSharedScenes),

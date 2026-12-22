@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.3 — Upgrade GT(a) Launcher: online mode 0.11.0, missions together
+
+- **Online mode 0.11.0 (both players need it)**:
+  - **Missions only together**: the Story Host's mission waits until the friend is within 60 m and says so on screen; the friend's game starts none, whatever they walk into (until now both games could run the same mission on their own). F8 → Story Co-op → "Missions only together".
+  - **The mission's weapons and ammo go to both players**, and the friend's own weapons and ammo are kept on their PC and given back the next time they join.
+  - **"Skip this mission"** (F8 → Story Co-op, Story Host, press twice): the mission that is on counts as passed, by the game's own pass.
+  - **Fix: getting into a car threw the other player out of theirs** and walked them to the first one's car.
+  - **Less delay and no jumping about**: the buffer that hides network hiccups is 15 ms instead of 65 ms in the simulated session, a car's copy is 0.4 to 0.8 m from where it is instead of 2.5 m, and a player or car far away is put in place instead of being chased.
+  - **Shots at the other player's car**: the fire button counts as well as the missing rounds (infinite ammo, firing from a car), and a car that burns out after your shots blows up for both.
+  - **The other player stays on the minimap from any distance**, at its edge.
+
 ## 1.5.2 — Upgrade GT(a) Launcher: dark bands fixed, online mode 0.10.0, 1080p profiles
 
 - **Fix: dark bands over the whole picture.** The launcher fetched whatever replacement shaders VODKA had published last before every Play; since v0.9.0 those belong to VODKA's own newer executable, and with ours every second row of 16 pixels lost its sunlight. The launcher, `play.ps1` and `get-runtimes.ps1` now keep to the pack this build was tested with (v0.8.1) and put it back if another one is there.

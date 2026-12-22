@@ -6,6 +6,7 @@
 //!   `cash_lucia=`), and from then on every change they make is written down. The first time there is
 //!   nothing written down yet, and what they have then becomes theirs. The Story Host's cash is in their
 //!   own save, as in single player, and is never touched.
+//! - **Weapons (the partner's).** The same way (`guns.rs`): what they had is given back at the start.
 //! - **Two car slots for each player.** The game's own parking spot and garage are in the host's save, so a
 //!   car the partner leaves there is gone at the next sync. F8 > Story Co-op has two slots of each
 //!   player's own (`car1=`, `car2=`): the model, the paint preset and the fitted parts of the car one sits
@@ -64,6 +65,21 @@ pub struct Book {
     /// Cash per protagonist (`coop_role`).
     pub cash: BTreeMap<u8, u32>,
     pub cars: [Option<SavedCar>; SLOTS],
+    /// The partner's weapons and their ammo, per protagonist (`guns.rs`).
+    pub guns: BTreeMap<u8, BTreeMap<u32, u32>>,
+}
+
+fn guns_line(guns: &BTreeMap<u32, u32>) -> String {
+    guns.iter().map(|(h, n)| format!("{h:08x}:{n}")).collect::<Vec<_>>().join(",")
+}
+
+fn guns_parse(v: &str) -> BTreeMap<u32, u32> {
+    v.split(',')
+        .filter_map(|g| {
+            let (h, n) = g.trim().split_once(':')?;
+            Some((u32::from_str_radix(h, 16).ok().filter(|h| *h != 0)?, n.parse().ok()?))
+        })
+        .collect()
 }
 
 impl Book {
@@ -83,6 +99,12 @@ impl Book {
                         b.cash.insert(coop_role::LUCIA, n);
                     }
                 }
+                "guns_jason" => {
+                    b.guns.insert(coop_role::JASON, guns_parse(v));
+                }
+                "guns_lucia" => {
+                    b.guns.insert(coop_role::LUCIA, guns_parse(v));
+                }
                 "car1" => b.cars[0] = SavedCar::parse(v),
                 "car2" => b.cars[1] = SavedCar::parse(v),
                 _ => {}
@@ -92,10 +114,15 @@ impl Book {
     }
 
     pub fn text(&self) -> String {
-        let mut out = String::from("# Upgrade GT(a) Story Co-op: your own cash and car slots (written by the game)\n");
+        let mut out = String::from("# Upgrade GT(a) Story Co-op: your own cash, weapons and car slots (written by the game)\n");
         for (role, key) in [(coop_role::JASON, "cash_jason"), (coop_role::LUCIA, "cash_lucia")] {
             if let Some(n) = self.cash.get(&role) {
                 out.push_str(&format!("{key}={n}\n"));
+            }
+        }
+        for (role, key) in [(coop_role::JASON, "guns_jason"), (coop_role::LUCIA, "guns_lucia")] {
+            if let Some(g) = self.guns.get(&role) {
+                out.push_str(&format!("{key}={}\n", guns_line(g)));
             }
         }
         for (i, car) in self.cars.iter().enumerate() {
@@ -131,11 +158,11 @@ pub struct Mine {
 }
 
 impl Mine {
-    fn book(&mut self) -> &mut Book {
+    pub(super) fn book(&mut self) -> &mut Book {
         self.book.get_or_insert_with(|| file().and_then(|f| std::fs::read_to_string(f).ok()).map(|t| Book::parse(&t)).unwrap_or_default())
     }
 
-    fn write(&mut self) {
+    pub(super) fn write(&mut self) {
         let text = self.book().text();
         if let Some(f) = file() {
             let tmp = f.with_extension("tmp");
@@ -336,6 +363,8 @@ mod tests {
         b.cash.insert(coop_role::JASON, 1234);
         b.cash.insert(coop_role::LUCIA, 0);
         b.cars[1] = Some(SavedCar { model: 0x1234_5678_9abc_def0, preset: 0xdead_beef, items: vec![1, 0xffff_ffff] });
+        b.guns.insert(coop_role::JASON, BTreeMap::from([(0x298D_4E30, 120), (0xA271_9263, 0)]));
+        b.guns.insert(coop_role::LUCIA, BTreeMap::new());
         let again = Book::parse(&b.text());
         assert_eq!(again, b);
     }

@@ -945,7 +945,7 @@ impl World {
             }
             if let Some(n) = self.native(N_GET_ENTITY_PLAYER_IS_FREE_AIMING_AT) {
                 let mut out = [0u64; 2];
-                if cmd::invoke(n, Args::new().i32(0).ptr(out.as_mut_ptr()), 1).bool() && out != [0, 0] && bodies.iter().any(|b| b[0] == out[0]) {
+                if cmd::invoke(n, Args::new().i32(0).ptr(out.as_mut_ptr()), 1).bool() && out != [0, 0] && bodies.contains(&out) {
                     c[2] += 1;
                 }
             }

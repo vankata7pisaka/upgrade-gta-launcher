@@ -82,6 +82,9 @@ const LOCATION: &str = "BLIP_STYLE_LOCATION";
 const CAR: &str = "BLIP_STYLE_CAR";
 const FRIENDLY: &str = "BLIP_STYLE_FRIENDLY";
 const FLASH: &str = "BLIP_STYLE_WARNING_FLASH";
+/// Upgrade GT(a): keeps a marker on the edge of the minimap while its place is further off than the minimap shows, as the
+/// game's own mission markers are. Without it a friend across the city was nowhere on it.
+const FAR_TOO: [&str; 2] = ["BLIP_MODIFIER_RADAR_EDGE_ALWAYS", "BLIP_MODIFIER_LONG_RANGE"];
 /// The game's colour styles, in the order of [`TINTS`] (repeating).
 const COLOURS: [&str; 4] =
     ["BLIP_STYLE_DEBUG_GREEN", "BLIP_STYLE_DEBUG_PINK", "BLIP_STYLE_DEBUG_YELLOW", "BLIP_STYLE_DEBUG_BLUE"];
@@ -138,6 +141,8 @@ struct Types {
     count: usize,
     /// Upgrade GT(a): the green style, if the game has it.
     green: Option<u32>,
+    /// Upgrade GT(a): those of [`FAR_TOO`] the game has.
+    far_too: Vec<u32>,
     /// Upgrade GT(a): blip types named for letters that the game has (none known yet; looked for, for the report).
     letters: Vec<String>,
 }
@@ -249,6 +254,9 @@ impl Blips {
                 if let Some(s) = want_style {
                     ui::set_blip_style(blip, s, true);
                 }
+                types.far_too.iter().for_each(|s| {
+                    ui::set_blip_style(blip, *s, true);
+                });
                 if p.dead {
                     if let Some(f) = types.flash {
                         ui::set_blip_style(blip, f, true);
@@ -272,6 +280,9 @@ impl Blips {
                 if let Some(s) = m.style {
                     ui::set_blip_style(m.blip, s, true);
                 }
+                types.far_too.iter().for_each(|s| {
+                    ui::set_blip_style(m.blip, *s, true);
+                });
                 if m.dead {
                     if let Some(f) = types.flash {
                         ui::set_blip_style(m.blip, f, true);
@@ -317,7 +328,7 @@ impl Blips {
     pub fn report(&self) -> String {
         let t = self.types.as_ref();
         format!(
-            "blips: on={} shown={} created={} removed={} moves={} lost={} style={:?} foot={} car={} types={} green={} letters={:?} pool={:?} {}",
+            "blips: on={} shown={} created={} removed={} moves={} lost={} style={:?} foot={} car={} types={} green={} far_too={} letters={:?} pool={:?} {}",
             SITES_OK.load(Relaxed) && self.off != Some(true),
             self.marks.len(),
             self.created,
@@ -329,6 +340,7 @@ impl Blips {
             t.is_some_and(|t| t.car.is_some()),
             t.map_or(0, |t| t.count),
             t.is_some_and(|t| t.green.is_some()),
+            t.map_or(0, |t| t.far_too.len()),
             t.map(|t| t.letters.clone()).unwrap_or_default(),
             ui::blip_pool_usage(),
             self.note
@@ -358,6 +370,7 @@ fn resolve_types() -> Types {
         colours: COLOURS.iter().filter_map(|c| has(c)).collect(),
         count: all.len(),
         green: has(COLOURS[0]),
+        far_too: FAR_TOO.iter().filter_map(|n| has(n)).collect(),
         letters: ['A', 'G', 'I', 'Z']
             .into_iter()
             .flat_map(letter_names)

@@ -206,6 +206,8 @@ pub static COOP_SAVE_NOW_REQ: std::sync::atomic::AtomicBool = std::sync::atomic:
 /// Story Co-op: one-shot request from F8 menu to reunite with partner.
 pub static COOP_REUNITE_REQ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Story Co-op: one-shot request from F8 menu to Pass Story Host ("Pass the Torch") to Partner.
+/// Upgrade GT(a): the Story Host asked to pass the mission that is on (F8).
+pub static COOP_SKIP_MISSION_REQ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static COOP_PASSHOST_REQ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Story Co-op: set by game thread after triggering autosave; save_watcher uploads first, THEN sends /passhost!
 pub static COOP_PASSHOST_UPLOAD_FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

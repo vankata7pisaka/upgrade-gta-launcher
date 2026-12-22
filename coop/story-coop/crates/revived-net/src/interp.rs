@@ -19,10 +19,11 @@ pub const MIN_DELAY_US: u64 = 15_000;
 pub const MAX_DELAY_US: u64 = 200_000;
 /// Kept on top of the waits it covers.
 const DELAY_MARGIN_US: u64 = 5_000;
-/// Drawn this much sooner than the updates ask for, going on from the newest one until the next is here. Braking at
-/// 8 m/s² that is 2 mm off the road it drove, and it takes 20 ms off how late everybody is seen. With 25 ms and more the
-/// other game's hitches show (`client/tests/net_quality.rs`), and who runs into a wall is seen further inside it.
-pub const AHEAD_US: u64 = 20_000;
+/// Drawn up to this much sooner than the updates ask for, going on from the newest one until the next is here. 20 ms until
+/// 0.10.0: both players then saw each other 160 to 220 ms late over a ping of 39 ms (22.12.2026), as their games' own hitches
+/// ask for that much. On such a link 80 ms brings the other's car from 2.5 m to about 1.3 m of where it really is; it costs
+/// some evenness when a hitch comes (`client/tests/net_quality.rs`). Who brakes at 8 m/s² is 3 cm off for it.
+pub const AHEAD_US: u64 = 80_000;
 /// A longer wait than this is a pause or a lost link, not jitter: the delay doesn't follow it.
 const MAX_JITTER_US: u64 = 600_000;
 /// The waits looked at (4 to 6 s of them), and how many of the longest are passed over. One hitch of the other game
@@ -350,14 +351,14 @@ fn extrapolate(s: &PlayerState, turn: f32, dt_us: u64) -> PlayerState {
 mod tests {
     use super::*;
 
-    /// A player at 20 m/s on a link with 60 ms each way and up to 60 ms of jitter, 20 snapshots a second.
+    /// A player at 20 m/s on a link that takes 120 ms and up to 60 ms of jitter, 20 snapshots a second.
     /// Counts samples past the newest snapshot once the delay had 5 s to settle, and the worst step back.
     fn uneven_link(learn: bool) -> (u32, f64) {
         let mut b = InterpBuffer::new();
         let (mut arrivals, mut seed) = (Vec::new(), 7u64);
         for i in 0..400u64 {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-            arrivals.push((i * 50_000 + 60_000 + (seed >> 33) % 60_000, i * 50_000));
+            arrivals.push((i * 50_000 + 120_000 + (seed >> 33) % 60_000, i * 50_000));
         }
         arrivals.sort();
         let (mut next, mut missed, mut back, mut last) = (0, 0, 0.0f64, f64::MIN);
@@ -400,9 +401,9 @@ mod tests {
 
     #[test]
     fn one_hitch_now_and_then_does_not_make_everything_late() {
-        assert_eq!(delay_with_a_hitch_every(1_000), 38_000, "a wait and the margin, less what is gone ahead");
-        assert_eq!(delay_with_a_hitch_every(60), 38_000, "one every 2 s");
-        assert_eq!(delay_with_a_hitch_every(12), 38_000, "a game that hangs all the time doesn't make everything late");
+        assert_eq!(delay_with_a_hitch_every(1_000), MIN_DELAY_US, "a wait and the margin, less what is gone ahead");
+        assert_eq!(delay_with_a_hitch_every(60), MIN_DELAY_US, "one every 2 s");
+        assert_eq!(delay_with_a_hitch_every(12), MIN_DELAY_US, "a game that hangs all the time doesn't make everything late");
         assert_eq!(delay_with_a_hitch_every(5), MAX_DELAY_US, "a link that does it all the time is waited for");
     }
 

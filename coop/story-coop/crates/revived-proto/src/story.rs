@@ -100,12 +100,14 @@ pub enum Story {
     /// This player wants to skip the cutscene `name`.
     SkipVote { name: u32 },
     CarHit(CarHit),
+    /// Upgrade GT(a): the mission gave the Story Host this weapon, or this much more ammo for it: the friend gets the same.
+    Gift { weapon: u32, ammo: u16 },
 }
 
 impl Story {
     /// Only the Story Host may say it, and whoever joins later is told.
     pub fn from_host_only(&self) -> bool {
-        matches!(self, Story::Marks(_) | Story::Objective { .. } | Story::Scene(_))
+        matches!(self, Story::Marks(_) | Story::Objective { .. } | Story::Scene(_) | Story::Gift { .. })
     }
 
     /// Numbers that a game could choke on never get past the server.
@@ -116,6 +118,7 @@ impl Story {
             Story::Door(d) => place(&d.at) && (-100..=100).contains(&d.open),
             Story::Scene(s) => s.name == 0 || (place(&s.at) && s.rot.iter().all(|c| c.is_finite() && c.abs() <= 1.01) && s.pos_ms < 3_600_000),
             Story::Objective { .. } | Story::Radio(_) | Story::SkipVote { .. } | Story::CarHit(_) => true,
+            Story::Gift { weapon, ammo } => *weapon != 0 && *ammo <= 9999,
         }
     }
 
@@ -182,6 +185,11 @@ impl Story {
                     w.u8(part);
                 }
             }
+            Story::Gift { weapon, ammo } => {
+                w.u8(8);
+                w.u32(*weapon);
+                w.u16(*ammo);
+            }
         }
     }
 
@@ -235,6 +243,7 @@ impl Story {
                 engine: r.u8()?,
                 boom: r.u8()? != 0,
             }),
+            8 => Story::Gift { weapon: r.u32()?, ammo: r.u16()? },
             _ => return Err(Error::BadValue("story message")),
         })
     }
@@ -286,6 +295,7 @@ mod tests {
             Story::Scene(scene),
             Story::Scene(Scene::default()),
             Story::SkipVote { name: 5 },
+            Story::Gift { weapon: 0x298D_4E30, ammo: 120 },
             Story::CarHit(CarHit { car: 2, model: 0xFB88_898F, doors: 1, tyres: 48, windows: 63, body: 128, engine: 250, boom: true }),
         ] {
             assert!(what.is_sane());

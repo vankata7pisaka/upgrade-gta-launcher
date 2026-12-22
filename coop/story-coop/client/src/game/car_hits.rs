@@ -15,6 +15,8 @@ const OURS_FOR: Duration = Duration::from_millis(1500);
 /// A grenade or a car we set on fire goes off later: with an explosion at the car, this long.
 const BLAST_OURS_FOR: Duration = Duration::from_secs(12);
 const BLAST_M: f32 = 6.0;
+/// A car we damaged can burn this long before it goes off.
+const BURNS_FOR: Duration = Duration::from_secs(60);
 /// The explosion that leaves a car a wreck (`ADD_EXPLOSION`'s kind).
 const BLOW_UP: u32 = 0;
 
@@ -34,6 +36,8 @@ struct Seen {
     parts: damage::Parts,
     wreck: bool,
     blast: Option<Instant>,
+    /// When our fire last did something to it.
+    hurt: Option<Instant>,
 }
 
 /// Nothing left of it: the game's own measure of an entity's health.
@@ -51,7 +55,20 @@ fn blow_up(car: usize) {
     }
 }
 
+const N_IS_CONTROL_PRESSED: u64 = 0x6A8D_A5B5_0C5D_E432;
+
 impl World {
+    /// The button that fires, on foot or in a car, is down.
+    pub(super) fn fire_button(&mut self) -> bool {
+        static ACTIONS: OnceLock<[u32; 5]> = OnceLock::new();
+        let actions = ACTIONS.get_or_init(|| {
+            ["INPUT_ATTACK", "INPUT_ATTACK2", "INPUT_VEH_ATTACK", "INPUT_VEH_ATTACK2", "INPUT_VEH_PASSENGER_ATTACK"].map(viper_rt::hash::joaat)
+        });
+        let Some(n) = self.native(N_IS_CONTROL_PRESSED) else { return false };
+        // SAFETY: (i32 pad, u32 action) -> bool; an action the game doesn't know is not pressed.
+        actions.iter().any(|a| unsafe { cmd::invoke(n, Args::new().i32(0).u32(*a), 1) }.bool())
+    }
+
     /// The copy of the car player `id` is in, or got out of last.
     fn car_of_player(&self, id: u8) -> Option<usize> {
         match self.cars.get(&id) {
@@ -112,12 +129,12 @@ impl World {
         let gone = wreck(car);
         let shot = self.last_local_shot.map(|t| t.elapsed());
         let Some(s) = self.car_hits.seen.get_mut(&id).filter(|s| s.car == car) else {
-            self.car_hits.seen.insert(id, Seen { car, parts: now, wreck: gone, blast: None });
+            self.car_hits.seen.insert(id, Seen { car, parts: now, wreck: gone, blast: None, hurt: None });
             return;
         };
         let blast = s.blast.is_some_and(|t| t.elapsed() < Duration::from_secs(1));
         let ours = shot.is_some_and(|t| t < OURS_FOR || (blast && t < BLAST_OURS_FOR));
-        let boom = gone && !s.wreck && shot.is_some_and(|t| t < BLAST_OURS_FOR);
+        let boom = gone && !s.wreck && (shot.is_some_and(|t| t < BLAST_OURS_FOR) || s.hurt.is_some_and(|t| t.elapsed() < BURNS_FOR));
         let was = std::mem::replace(&mut s.wreck, gone);
         if was || (!ours && !boom) {
             s.parts = now;
@@ -125,6 +142,7 @@ impl World {
         }
         let Some(hit) = damage::done(s.parts, now).or(boom.then(CarHit::default)) else { return };
         s.parts = now;
+        s.hurt = Some(Instant::now());
         // SAFETY: as above.
         self.say_car_hit(CarHit { car: id, model: unsafe { engine::model_of(car) } as u32, boom, ..hit });
     }

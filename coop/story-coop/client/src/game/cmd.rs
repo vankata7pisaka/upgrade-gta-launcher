@@ -389,8 +389,10 @@ impl World {
                             _ => "no other player's car here".into(),
                         }
                     } else {
+                    // `enter_car walk`: as `other`, but walking there and getting in as the player's button does.
+                    let walk = a == Some("walk");
                     // `enter_car other`: the nearest empty car that is neither ours nor a player's (a world car).
-                    let other = a == Some("other");
+                    let other = walk || a == Some("other");
                     let skip: Vec<usize> = if other {
                         let peds = engine::Pool::Peds.live();
                         let used: Vec<usize> = peds.iter().filter_map(|p| engine::ped_vehicle(*p)).collect();
@@ -405,6 +407,14 @@ impl World {
                         .map(|c| (engine::position(c).distance(here), c))
                         .min_by(|x, y| x.0.total_cmp(&y.0));
                     match (nearest, self.native(N_SET_PED_INTO_VEHICLE)) {
+                        (Some((d, car)), _) if walk && d < 25.0 => match self.native(N_TASK_ENTER_VEHICLE) {
+                            Some(n) => {
+                                cmd::invoke(n, Args::new().handle(me).handle(Handle(engine::script_handle(car))).i32(-1).i32(-1).f32(1.0).i32(1), 0);
+                                format!("walking to {:08x} {d:.1} m away, handle {:x?}, theirs {:x?}", engine::model_of(car) as u32, engine::script_handle(car),
+                                    self.cars.values().map(|c| engine::script_handle(c.ptr)).collect::<Vec<_>>())
+                            }
+                            None => "native missing".into(),
+                        },
                         (Some((d, car)), Some(n)) if d < 25.0 => {
                             cmd::invoke(n, Args::new().handle(me).handle(Handle(engine::script_handle(car))).i32(-1), 0);
                             format!("into {:08x} {d:.1} m away", engine::model_of(car) as u32)
@@ -1434,9 +1444,11 @@ impl World {
                     format!("{n} markers, mission flag {}", coop::mission_flag_active())
                 }
                 "flag" => {
-                    let on = a == Some("1");
-                    coop::set_mission_flag_byte(u8::from(on));
-                    format!("mission flag {on}")
+                    // (Without a number: only said. It used to clear the game's own.)
+                    if let Some(v) = a {
+                        coop::set_mission_flag_byte(u8::from(v == "1"));
+                    }
+                    format!("mission flag {} own mission {} waiting {}", coop::mission_flag_active(), self.scripts.own_mission(), self.scripts.waiting())
                 }
                 // `wrecks [LABEL]`: the six nearest cars, how whole they are and whether something is blowing up there.
                 "wrecks" => {
@@ -1456,6 +1468,77 @@ impl World {
                         ));
                     }
                     "logged".into()
+                }
+                // `scripts [LABEL]`: every script that runs, by the hash of its name.
+                "scripts" => {
+                    let mut t = scripts::running();
+                    t.sort_unstable_by_key(|t| t.id);
+                    let list: Vec<String> = t.iter().map(|t| format!("{}:{:08x}/{}/{}", t.id, t.name, t.state, scripts::turn(t))).collect();
+                    self.cmd.log.push(format!("scripts: label={} n={} {}", a.unwrap_or("-"), t.len(), list.join(" ")));
+                    "logged".into()
+                }
+                // `script_stop HASH`: the game takes it down. `script_mods HASH`: what it is linked with.
+                "script_stop" => match a.and_then(|v| u32::from_str_radix(v, 16).ok()) {
+                    Some(name) => format!("{:?}", scripts::running().iter().filter(|t| t.name == name).map(|t| (t.id, scripts::stop(t))).collect::<Vec<_>>()),
+                    None => "usage: script_stop HASH".into(),
+                },
+                "script_mods" => {
+                    for t in scripts::running() {
+                        let m: Vec<String> = scripts::modules(t.at).iter().map(|h| format!("{h:08x}")).collect();
+                        self.cmd.log.push(format!("mods: {}:{:08x} n={} {}", t.id, t.name, m.len(), m.join(" ")));
+                    }
+                    "logged".into()
+                }
+                // `script_hold on|off`: every mission script.
+                "script_hold" => {
+                    let on = a == Some("on");
+                    let all: Vec<_> = scripts::running().into_iter().filter(scripts::is_mission).collect();
+                    format!("{:?}", all.iter().map(|t| (t.id, format!("{:08x}", t.name), scripts::turn(t), scripts::hold(t, on, 0))).collect::<Vec<_>>())
+                }
+                // `script_state HASH N`: that byte into the state of every script of that name.
+                "script_state" => match (a.and_then(|v| u32::from_str_radix(v, 16).ok()), b.and_then(|v| v.parse::<u8>().ok())) {
+                    (Some(name), Some(v)) => {
+                        let hit: Vec<scripts::Script> = scripts::running().into_iter().filter(|t| t.name == name).collect();
+                        for t in &hit {
+                            std::ptr::write_volatile((t.at + viper_rt::layout::game::script_thread::STATE) as *mut u8, v);
+                        }
+                        format!("{hit:?}")
+                    }
+                    _ => "usage: script_state HASH N".into(),
+                },
+                // `skip`: F8 "Skip this mission", confirmed.
+                "skip" => {
+                    crate::game::COOP_SKIP_MISSION_REQ.store(true, std::sync::atomic::Ordering::Release);
+                    "asked".into()
+                }
+                // `guns`: what we carry. `gift HASH AMMO`: as if the host's mission gave it.
+                "guns" => format!("{:x?} told {} got {}", self.guns_of(local), self.guns.told, self.guns.got),
+                "gift" => match (a.and_then(|v| u32::from_str_radix(v, 16).ok()), b.and_then(|v| v.parse().ok())) {
+                    (Some(w), Some(n)) => {
+                        self.gift_heard(local, w, n);
+                        "asked".into()
+                    }
+                    _ => "usage: gift HASH AMMO".into(),
+                },
+                // `shootcar N DAMAGE`: N real bullets of ours into the other player's car.
+                "shootcar" => {
+                    let n = a.and_then(|v| v.parse::<u32>().ok()).unwrap_or(1).min(60);
+                    let damage = b.and_then(|v| v.parse::<i32>().ok()).unwrap_or(40);
+                    let car = self.cars.values().find(|k| k.live()).map(|k| k.ptr);
+                    match (car, self.native(N_SHOOT_SINGLE_BULLET_IGNORE_ENTITY)) {
+                        (Some(car), Some(f)) => {
+                            let at = engine::position(car);
+                            let gun = held_item(local);
+                            for i in 0..n {
+                                let from = Vec3::new(at.x + 3.0, at.y + 3.0, at.z + 1.0);
+                                let to = Vec3::new(at.x, at.y + (i % 5) as f32 * 0.4 - 0.8, at.z);
+                                cmd::invoke(f, Args::new().vec3(from).vec3(to).i32(damage).bool(true).u32(gun).handle(Handle::NONE).bool(true).f32(-1.0).bool(false).handle(Handle::NONE).handle(Handle::NONE), 0);
+                            }
+                            self.last_local_shot = Some(Instant::now());
+                            format!("{n} bullets of {damage} into {:08x}, gun {gun:08x}", engine::model_of(car) as u32)
+                        }
+                        _ => "no other player's car, or no such command".into(),
+                    }
                 }
                 // `boom KIND [mine|player] [DAMAGE]`: an explosion under the nearest other car, ours, or another player's.
                 "boom" => {

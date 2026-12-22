@@ -4010,7 +4010,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "upgrade-gta-launcher"
-version = "1.5.2"
+version = "1.5.3"
 dependencies = [
  "anyhow",
  "reqwest 0.12.28",

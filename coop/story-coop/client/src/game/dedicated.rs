@@ -25,6 +25,10 @@ mod trainer;
 mod car_hits;
 #[path = "coop.rs"]
 mod coop;
+#[path = "scripts.rs"]
+mod scripts;
+#[path = "guns.rs"]
+mod guns;
 #[path = "mine.rs"]
 pub(crate) mod mine;
 #[path = "together/mod.rs"]
@@ -829,6 +833,10 @@ struct World {
     /// 0.0.85: a standing player's car copy: the smallest gap to its spot so far and since when (blocked = no
     /// closer for 1.5 s).
     car_stuck: BTreeMap<usize, Standing>,
+    /// Upgrade GT(a): per player, how near their car's copy got and when it last got nearer, while it is behind.
+    car_late: BTreeMap<u8, (f32, Instant)>,
+    /// Upgrade GT(a): times a far copy was put on its place.
+    cars_put: u64,
     veh_status_sent: BTreeMap<u16, ([u8; 6], Instant)>,
     /// What was heard of the host's cars, by key, and of the other players' own.
     veh_status_want: BTreeMap<u16, [u8; 6]>,
@@ -836,6 +844,8 @@ struct World {
     veh_status_have: BTreeMap<usize, [u8; 6]>,
     /// Upgrade GT(a): what our fire does to the others' cars.
     car_hits: car_hits::CarHits,
+    scripts: scripts::Scripts,
+    guns: guns::Guns,
     /// A116: shots played this tick (body, where), and the NPCs sent running (entity id, when).
     scares: Vec<(usize, Vec3)>,
     /// A116: remote players' bodies that aim a gun right now (body, where, heading).
@@ -1717,11 +1727,28 @@ impl World {
             if err > err_max {
                 err_max = err;
             }
-            if err > 20.0 {
+            // Upgrade GT(a): further than about 150 m from here the game moves no car by its velocity: the copy stood until it was
+            // 20 m behind and then jumped (300 times in the session of 22.12.2026). There it is put on its place instead,
+            // as soon as it is a car's width off.
+            let far = engine::position(engine::local_ped()).distance(now) > FAR_COPY_M && err > FAR_OFF_M;
+            let late = {
+                // Near, it is given back its place when it hasn't got closer for a while (something here is in its way).
+                let l = self.car_late.entry(id).or_insert((f32::MAX, Instant::now()));
+                if err < LATE_M || err < l.0 - 0.5 {
+                    *l = (if err < LATE_M { f32::MAX } else { err }, Instant::now());
+                }
+                err >= LATE_M && l.1.elapsed() >= LATE_FOR
+            };
+            if err > 20.0 || far || late {
                 engine::set_entity_position(car.ptr, at, true);
                 engine::set_entity_heading(car.ptr, heading);
-                self.car_warps += 1;
-                crate::core::worldlog::event("car-warp", &format!("#{id} {err:.0} m"));
+                self.car_late.remove(&id);
+                if far && err <= 20.0 {
+                    self.cars_put += 1;
+                } else {
+                    self.car_warps += 1;
+                    crate::core::worldlog::event("car-warp", &format!("#{id} {err:.0} m{}", if late { " (stuck)" } else { "" }));
+                }
             } else {
                 if !car.started {
                     // Engine on and handbrake off once, so the game doesn't brake what we drive.
@@ -1865,6 +1892,8 @@ impl World {
             }
             self.wanted_tick(local);
             self.objects_tick(local);
+            crumb("missions");
+            self.missions_tick(local, peers);
             self.coop_tick(local, peers);
             self.together_tick(local, peers);
             self.npc_combat_host(local);
@@ -2070,8 +2099,13 @@ impl World {
             let jumping = ask(self, N_IS_PED_JUMPING);
             let climbing = ask(self, N_IS_PED_CLIMBING) || ask(self, N_IS_PED_VAULTING);
             let ducking = ask(self, N_IS_PED_DUCKING);
-            if ask(self, N_IS_PED_SHOOTING) {
+            // Upgrade GT(a): with infinite ammo (a trainer) or out of a car no round is ever missing from the gun below: what
+            // such a player shot at was never told. (IS_PED_SHOOTING stayed false through 30 rounds of a rifle: the button.)
+            // SAFETY: the live local ped.
+            let armed = held != 0 && held != 0x5595_784F || unsafe { engine::ped_vehicle(local) }.is_some();
+            if ask(self, N_IS_PED_SHOOTING) || armed && self.fire_button() {
                 SELF_SHOOTING_TICKS.fetch_add(1, Relaxed);
+                self.last_local_shot = Some(Instant::now());
             }
             super::LOCAL_WEAPON.store(
                 1u64 << 63 | (ducking as u64) << 35 | (climbing as u64) << 34 | (jumping as u64) << 33 | (aiming as u64) << 32 | held as u64,
@@ -2840,7 +2874,9 @@ impl World {
                         actor.off_since = None;
                     }
                     let overdue = actor.off_since.is_some_and(|s| s.elapsed() >= Duration::from_millis(2000));
-                    if err > 8.0f32.max(allowed * 2.0) || overdue {
+                    // Upgrade GT(a): far away nothing walks it there.
+                    let far = err > FAR_OFF_M && pos.distance(unsafe { engine::position(engine::local_ped()) }) > FAR_COPY_M;
+                    if err > 8.0f32.max(allowed * 2.0) || overdue || far {
                         unsafe {
                             engine::set_ped_position(actor.ptr, p.at, true);
                             engine::set_ped_heading(actor.ptr, p.heading);
@@ -3908,12 +3944,12 @@ impl World {
         let Some(key) = self
             .amb_peds
             .iter()
-            .find(|(_, (a, _, _, _))| a.live() && unsafe { engine::script_handle(a.ptr) }[0] == out[0])
+            .find(|(_, (a, _, _, _))| a.live() && unsafe { engine::script_handle(a.ptr) } == out)
             .map(|(k, _)| *k)
             .or_else(|| {
                 self.shadow
                     .iter()
-                    .find(|(_, (p, g))| engine::Pool::Peds.slot_of(*p) == Some(*g) && unsafe { engine::script_handle(*p) }[0] == out[0])
+                    .find(|(_, (p, g))| engine::Pool::Peds.slot_of(*p) == Some(*g) && unsafe { engine::script_handle(*p) } == out)
                     .map(|(k, _)| *k)
             })
         else {
@@ -4766,7 +4802,7 @@ impl World {
         if target.is_none() {
             return;
         }
-        let Some((id, car)) = self.cars.iter().find(|(_, c)| c.live() && unsafe { engine::script_handle(c.ptr) }[0] == target.0[0]).map(|(id, c)| (*id, c.ptr)) else {
+        let Some((id, car)) = self.cars.iter().find(|(_, c)| c.live() && unsafe { engine::script_handle(c.ptr) } == target.0).map(|(id, c)| (*id, c.ptr)) else {
             return;
         };
         let Some(body) = self.actors.get(&id).map(|a| a.ptr) else { return };
@@ -7812,6 +7848,13 @@ unsafe fn release_and_delete(veh: usize) {
         engine::delete_vehicle(veh);
     }
 }
+
+/// Upgrade GT(a): this far away the game no longer moves a copy, and this far off its place it is put there.
+const FAR_COPY_M: f32 = 120.0;
+const FAR_OFF_M: f32 = 1.5;
+/// Upgrade GT(a): nearer, a copy this far behind that gets no closer for this long is put on its place.
+const LATE_M: f32 = 5.0;
+const LATE_FOR: Duration = Duration::from_millis(1200);
 
 /// A111: the jack guard (`REVIVED_CAR_GUARD=0` turns it off).
 fn car_guard_on() -> bool {

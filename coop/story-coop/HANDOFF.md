@@ -1,5 +1,15 @@
 # Handoff: Story Co-op 0.9.5
 
+## 0.11.0 (Upgrade GT(a), 2026-12-23): missions together
+
+- `client/src/game/scripts.rs`: script threads (table RVA 0x9df7858). A mission is a thread that imports module 0xB63FE7D7.
+  Turn +0x34C = 100 makes the game pass a thread over (held); state +0x344 = 5 has it taken down. Host: held until the
+  friend is within 60 m. Friend: taken down at its first tick, held after three times in a minute. `skip_tick`: VIper's
+  `arm_skip_mission`.
+- `client/src/game/guns.rs`: `Story::Gift` (tag 8) and the friend's weapons in `story-coop-mine.txt`.
+- IS_PED_SHOOTING never said yes for a rifle; own shots come from the ammo and from the fire button (`fire_button`).
+- Test commands: `scripts`, `flag`, `guns`, `gift`, `skip`, `combat`; bot: `COOP_BOT_FAR`, `COOP_BOT_STORY`, `COOP_BOT_DRIVE`.
+
 ## 0.9.5: multi-runtime support (LarpCity, larp-more-better, VODKA, Nerr, Bandaid)
 
 Built, tested, and packaged into a separate folder (`dist\multi-runtime-0.9.5\`, leaving the live 0.9.4 `dist\Host-Kit` and

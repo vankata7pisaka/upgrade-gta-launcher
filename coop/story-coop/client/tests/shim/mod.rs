@@ -75,20 +75,24 @@ pub fn frame(game: &mut MockGame, new: bool, at: u64) -> bool {
 /// 49 ms, 0.46 m, 0.47 m, 0.29 m, 0.39, 0.99 m on the good link; 98, 0.49, 0.48, 0.29, 0.51, 0.98 with loss;
 /// 66, 1.03, 1.20, 0.42, 0.93, 1.0 with hitches. A game that moves all the time, as the tests had it, hid that.
 /// 0.7.0 drew everything 20 ms later than this, no nearer to where it was.
+///
+/// 0.11.0 goes ahead by up to 80 ms instead of 20: everything is drawn within 30 ms of the server's clock and the host's car
+/// is within 0.7 m of where it really is (it was 0.8 to 2 m off), for up to 0.15 m more off its road and less evenness when
+/// the other game hangs.
 pub fn check(all: &[Quality]) {
-    let most = [40.0, 95.0, 60.0, 95.0, 40.0, 95.0, 45.0, 90.0, 60.0, 40.0, 80.0, 60.0];
+    let most = [30.0; 12];
     // Games that hang for a moment again and again, as on 22.12.2026: 232 and 177 ms late, the friend 280 and 165 ms,
     // when 3 waits in 128 were passed over.
     let (all, rough) = all.split_at(most.len());
     assert_eq!(rough.len(), 2);
     for q in rough {
-        assert!(q.delay_ms < 100.0 && q.friend_ms < 100.0, "{q:?}");
-        assert!(q.car_off_m < 0.8 && q.traffic_off_m < 0.8 && q.friend_off_m < 0.25 && q.shake < 0.6, "{q:?}");
+        assert!(q.delay_ms < 40.0 && q.friend_ms < 40.0 && q.now_off_m < 1.5, "{q:?}");
+        assert!(q.car_off_m < 0.8 && q.traffic_off_m < 0.8 && q.friend_off_m < 0.25 && q.shake < 1.2, "{q:?}");
     }
     for (q, delay) in all.iter().zip(most) {
         assert!(q.delay_ms < delay && q.friend_ms < delay, "{q:?}");
-        assert!(q.car_off_m < 0.3 && q.traffic_off_m < 0.2 && q.gap_off_m < 0.22, "{q:?}");
-        assert!(q.shake < 0.4 && q.kbytes < 110.0, "{q:?}");
+        assert!(q.car_off_m < 0.36 && q.traffic_off_m < 0.3 && q.gap_off_m < 0.29 && q.now_off_m < 0.7, "{q:?}");
+        assert!(q.shake < 0.65 && q.kbytes < 110.0, "{q:?}");
     }
     // What is said twice costs something only where packets get lost. (0.7.1 drew the last two 84 and 70 ms late, and
     // the friend 76 ms on both.)
@@ -97,7 +101,7 @@ pub fn check(all: &[Quality]) {
     }
     // Without hitches or lag spikes it is even.
     for i in [0, 1, 4, 5, 6, 7, 9] {
-        assert!(all[i].shake < 0.1 && all[i].car_off_m < 0.2 && all[i].friend_off_m < 0.25, "{i}: {:?}", all[i]);
+        assert!(all[i].shake < 0.18 && all[i].car_off_m < 0.32 && all[i].friend_off_m < 0.25, "{i}: {:?}", all[i]);
     }
     assert!(all[0].dry_pct < 1.0, "{:?}", all[0]);
 }

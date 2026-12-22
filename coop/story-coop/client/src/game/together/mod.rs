@@ -62,6 +62,11 @@ fn story_host() -> Option<u8> {
 }
 
 impl World {
+    /// What a mission of this game's own wrote is nobody's any more: it was taken down.
+    pub(super) fn objective_leftover(&mut self) {
+        self.together.words.leftover = true;
+    }
+
     /// Every game tick there is a player to play: also while a cutscene runs or a menu is open.
     pub(super) fn together_tick(&mut self, local: usize, peers: &[Peer]) {
         self.together.in_session(crate::game::SESSION_NO.load(Relaxed));
@@ -89,6 +94,7 @@ impl World {
                     self.together.scene.their_vote(name, who, hosting);
                 }
                 Story::CarHit(hit) => self.car_hit_heard(local, from, hit),
+                Story::Gift { weapon, ammo } => self.gift_heard(local, weapon, ammo),
                 Story::Radio(r) => self.together.radio.theirs(from, r),
                 Story::Door(d) => self.together.doors.theirs(d, Some(from) == host),
             }
@@ -103,5 +109,7 @@ impl World {
         self.doors_tick(local, in_coop && !peers.is_empty(), hosting, hosting || with_host);
         crumb("story-scene");
         self.scene_tick(local, hosting, with_host, !peers.is_empty());
+        crumb("story-guns");
+        self.guns_tick(local, role, hosting, in_coop, !peers.is_empty());
     }
 }

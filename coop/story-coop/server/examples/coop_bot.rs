@@ -5,6 +5,8 @@
 //! `coop_bot <server:port> <password> [name] [seconds] [car]`: with `car` (a model hash) it sits in a car that stands
 //! 9 m from where that player was first heard of. `COOP_BOT_HITS=30,40`: at 30 s it says it shot at that player's car, at 40 s
 //! that it blew it up. `COOP_BOT_STORY=20`: it is the Story Host (the server's settings say so), and has a mission from 20 s on.
+//! `COOP_BOT_DRIVE=30,300,40,20`: from 30 s on the car drives a circle of 40 m at 20 m/s, its middle 300 m east.
+//! `COOP_BOT_FAR=40`: until 40 s it is 300 m to the east. As the Story Host it gives a rifle when its mission begins.
 
 use std::net::ToSocketAddrs;
 use std::time::{Duration, Instant};
@@ -36,6 +38,8 @@ fn main() {
     let mut hits: Vec<f64> = std::env::var("COOP_BOT_HITS").unwrap_or_default().split(',').filter_map(|s| s.parse().ok()).collect();
     hits.reverse();
     let story: Option<f64> = std::env::var("COOP_BOT_STORY").ok().and_then(|s| s.parse().ok());
+    let drive: Vec<f64> = std::env::var("COOP_BOT_DRIVE").unwrap_or_default().split(',').filter_map(|s| s.parse().ok()).collect();
+    let far: f64 = std::env::var("COOP_BOT_FAR").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
     let (mut last_story, mut in_mission) = (0u64, false);
     let mut their_car: Option<(u8, u32)> = None;
     let mut last_state = 0u64;
@@ -91,9 +95,28 @@ fn main() {
                 st.health = 200;
                 if let Some(model) = car {
                     let at = *stands.get_or_insert([h[0] + 9.0, h[1], h[2]]);
-                    st.pos = at;
-                    st.heading = 0.0;
-                    st.set_vehicle(Some(VehicleState { model, pos: at, rot: [0.0, 0.0, 0.0, 1.0], ..Default::default() }));
+                    let (mut pos, mut vel, mut h) = (at, [0.0f32; 3], 0.0f64);
+                    let t = start.elapsed().as_secs_f64();
+                    if let [from, east, radius, speed] = drive[..] {
+                        if t >= from {
+                            let a = (t - from) * speed / radius;
+                            pos = [at[0] + east + radius * a.cos(), at[1] + radius * a.sin(), at[2]];
+                            vel = [(-a.sin() * speed) as f32, (a.cos() * speed) as f32, 0.0];
+                            h = a % std::f64::consts::TAU;
+                        }
+                    }
+                    st.pos = pos;
+                    st.vel = vel;
+                    st.heading = h as f32;
+                    let rot = [0.0, 0.0, (h / 2.0).sin() as f32, (h / 2.0).cos() as f32];
+                    st.set_vehicle(Some(VehicleState { model, pos, vel, rot, ..Default::default() }));
+                }
+                if start.elapsed().as_secs_f64() < far {
+                    st.pos[0] += 300.0;
+                    if let Some(mut v) = st.vehicle {
+                        v.pos[0] += 300.0;
+                        st.set_vehicle(Some(v));
+                    }
                 }
                 if let Some(p) = link.send_state(st, now()) {
                     let _ = sock.send(&p, to);
@@ -107,6 +130,7 @@ fn main() {
                     let at = [h[0] as f32 + 30.0, h[1] as f32 + 10.0, h[2] as f32];
                     link.send_event(Event::Story { id: 0, what: Story::Marks(vec![Mark { key: 9, kind: 0x46156b86, style: 0xb946aef0, at, radius: 0.0 }]) });
                     link.send_event(Event::Story { id: 0, what: Story::Objective { text: "Test: go to the marker".into(), shown: true } });
+                    link.send_event(Event::Story { id: 0, what: Story::Gift { weapon: 0x298D_4E30, ammo: 90 } });
                     println!("bot: {:.1} s mission on", start.elapsed().as_secs_f64());
                 }
             }

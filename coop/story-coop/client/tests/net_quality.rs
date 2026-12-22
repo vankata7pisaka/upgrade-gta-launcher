@@ -222,6 +222,9 @@ pub struct Quality {
     /// How late the host sees the friend, and how far from where they were then (95 %).
     friend_ms: f64,
     friend_off_m: f64,
+    /// 95 % of the time nearer than this to where the host's car really is by now: what whoever shoots at it, or drives
+    /// beside it, has to do with (m).
+    now_off_m: f64,
 }
 
 /// The game's copy of a car: the velocity it is told, plus a pull towards its place.
@@ -263,7 +266,7 @@ fn run(case: Case) -> Quality {
 }
 
 impl Quality {
-    fn parts(&mut self) -> [&mut f64; 10] {
+    fn parts(&mut self) -> [&mut f64; 11] {
         let q = self;
         [
             &mut q.delay_ms,
@@ -276,6 +279,7 @@ impl Quality {
             &mut q.packets,
             &mut q.friend_ms,
             &mut q.friend_off_m,
+            &mut q.now_off_m,
         ]
     }
 }
@@ -297,7 +301,7 @@ fn run_once(case: Case, seed: u64) -> Quality {
     let mut beats = [0u64; 2];
     let mut made = [Frames::default(), Frames::default()];
     let (mut delays, mut offs, mut tr_offs, mut gaps, mut shakes) = (vec![], vec![], vec![], vec![], vec![]);
-    let (mut friend_offs, mut friend_delays) = (vec![], vec![]);
+    let (mut friend_offs, mut friend_delays, mut now_offs) = (vec![], vec![], vec![]);
     let (mut frames, mut dry) = (0u64, 0u64);
     let (mut bytes, mut packets) = (0usize, 0u64);
     let mut last_v: Option<([f64; 2], [f64; 2])> = None;
@@ -435,6 +439,8 @@ fn run_once(case: Case, seed: u64) -> Quality {
         let (tc, tv, _) = road.at(render);
         let (tl, _, _) = road.at(render + (GAP_S * 1e6) as u64);
         offs.push((c[0] - tc[0]).hypot(c[1] - tc[1]));
+        let (tn, _, _) = road.at(now);
+        now_offs.push((c[0] - tn[0]).hypot(c[1] - tn[1]));
         tr_offs.push((l[0] - tl[0]).hypot(l[1] - tl[1]));
         gaps.push(((c[0] - l[0]) - (tc[0] - tl[0])).hypot((c[1] - l[1]) - (tc[1] - tl[1])));
         let tv = [f64::from(tv[0]), f64::from(tv[1])];
@@ -457,6 +463,7 @@ fn run_once(case: Case, seed: u64) -> Quality {
         packets: packets as f64 / seconds,
         friend_ms: friend_delays[friend_delays.len() / 2],
         friend_off_m: p95(&mut friend_offs),
+        now_off_m: p95(&mut now_offs),
     }
 }
 
@@ -487,13 +494,13 @@ fn the_hosts_world_is_drawn_soon_and_smoothly() {
         Case { name: "25 and 19 fps, 1 frame in 12 long", lag: (14_000, 18_000), fps: (25, 19), rough: 12, ..framed },
         Case { name: "25 and 19 fps, 1 in 25, 1% lost", lag: (14_000, 18_000), loss: 100, fps: (25, 19), rough: 25, ..framed },
     ];
-    println!("{:<34} {:>8} {:>6} {:>8} {:>8} {:>8} {:>8} {:>7} {:>6} {:>9} {:>9}", "", "delay", "dry", "car off", "traffic", "gap off", "shake", "kB/s", "pkt/s", "friend", "off");
+    println!("{:<34} {:>8} {:>6} {:>8} {:>8} {:>8} {:>8} {:>7} {:>6} {:>9} {:>9} {:>8}", "", "delay", "dry", "car off", "traffic", "gap off", "shake", "kB/s", "pkt/s", "friend", "off", "now off");
     let mut all = Vec::new();
     for c in cases {
         let q = run(c);
         println!(
-            "{:<34} {:>5.0} ms {:>5.1}% {:>6.2} m {:>6.2} m {:>6.2} m {:>8.3} {:>7.1} {:>6.0} {:>6.0} ms {:>7.2} m",
-            c.name, q.delay_ms, q.dry_pct, q.car_off_m, q.traffic_off_m, q.gap_off_m, q.shake, q.kbytes, q.packets, q.friend_ms, q.friend_off_m
+            "{:<34} {:>5.0} ms {:>5.1}% {:>6.2} m {:>6.2} m {:>6.2} m {:>8.3} {:>7.1} {:>6.0} {:>6.0} ms {:>7.2} m {:>6.2} m",
+            c.name, q.delay_ms, q.dry_pct, q.car_off_m, q.traffic_off_m, q.gap_off_m, q.shake, q.kbytes, q.packets, q.friend_ms, q.friend_off_m, q.now_off_m
         );
         all.push(q);
     }

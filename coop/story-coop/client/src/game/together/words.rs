@@ -21,6 +21,8 @@ pub(super) struct Words {
     ours: Option<String>,
     /// Upgrade GT(a): the notice on the line now, and since when.
     notice: Option<(String, Instant)>,
+    /// A mission of this game's own was taken down (`scripts.rs`): what it wrote is nobody's now.
+    pub(super) leftover: bool,
 }
 
 /// What to do about a notice of who came or went. `there`: what the line says now; `on`: the notice we wrote and how
@@ -111,7 +113,7 @@ impl Words {
             self.told = None; // a new session, or the host's turn again: all of it is news
         }
         let waiting = crate::game::NOTICES.lock().is_ok_and(|q| !q.is_empty());
-        if !hosting && self.want.is_none() && self.notice.is_none() && !waiting {
+        if !hosting && self.want.is_none() && self.notice.is_none() && !waiting && !self.leftover {
             return;
         }
         let lock = viper_rt::link::game_addr(sites::SCRIPT_LOCK_DATA as u32);
@@ -119,8 +121,17 @@ impl Words {
         // the lock those take, on the thread that runs this game's own logic.
         unsafe {
             call!(sites::SCRIPT_LOCK, fn(usize), lock);
-            let line = read_line();
+            let mut line = read_line();
             let mut held = false;
+            if std::mem::take(&mut self.leftover) && !hosting {
+                if let Some((owner, there, _)) = &mut line {
+                    let known = self.ours.as_deref() == Some(there.as_str()) || self.notice.as_ref().is_some_and(|(t, _)| t == there);
+                    if !there.is_empty() && !known {
+                        call!(sites::OBJECTIVE_CLEAR, fn(usize), *owner);
+                        there.clear();
+                    }
+                }
+            }
             if let Some((owner, there, _)) = &line {
                 let on = self.notice.as_ref().map(|(t, at)| (t.as_str(), at.elapsed()));
                 let busy = self.ours.is_some() || self.want.as_ref().is_some_and(|w| !w.0.is_empty());
