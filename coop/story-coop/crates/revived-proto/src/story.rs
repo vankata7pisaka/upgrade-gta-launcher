@@ -4,6 +4,7 @@
 //! newest of each for a friend who joins later. The others come from either player and go to everyone else.
 
 use crate::codec::{Error, Reader, Result, Writer};
+use crate::packet::{decode_items, encode_items};
 
 /// Most mission markers in one message (27 bytes each).
 pub const MAX_MARKS: usize = 24;
@@ -70,6 +71,20 @@ pub struct Scene {
     pub rot: [f32; 4],
     pub at: [f32; 3],
     pub can_skip: bool,
+    /// How many of its people the mission put into it itself (a [`Part`] each).
+    pub people: u8,
+}
+
+/// Upgrade GT(a): somebody the mission put into a cutscene. A scene has only the people that come with it: these stand
+/// about in the host's world, and without them the others saw a scene with nobody in it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Part {
+    /// The scene's name hash, and the name it knows this person by.
+    pub scene: u32,
+    pub name: u32,
+    /// Who it is: a model and what they wear (as [`crate::Event::Outfit`] has it).
+    pub model: u32,
+    pub items: Vec<[u32; 2]>,
 }
 
 /// Upgrade GT(a): what happened to a player's car that its own game doesn't know: another player shot at it, or (said by
@@ -79,6 +94,8 @@ pub struct CarHit {
     /// The player whose car it is, and its model (they may be in another one by now).
     pub car: u8,
     pub model: u32,
+    /// Where it was then: a new car of the same kind somewhere else has nothing to do with it.
+    pub at: [f32; 3],
     /// What it lost: doors, tyres and windows (a bit each), and body and engine health (of 250).
     pub doors: u8,
     pub tyres: u8,
@@ -86,6 +103,19 @@ pub struct CarHit {
     pub body: u8,
     pub engine: u8,
     pub boom: bool,
+}
+
+/// Upgrade GT(a): this player is on the way into a car: their body here gets in as they do, instead of being in the seat
+/// all at once when they have sat down.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Board {
+    /// The player whose car it is, or was last (0 = nobody's).
+    pub car: u8,
+    /// Its model (0: they gave it up), and where it stands.
+    pub model: u32,
+    pub at: [f32; 3],
+    /// The seat, as the game's scripts count: -1 is the driver's, 0 the one beside it.
+    pub seat: i8,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -97,17 +127,17 @@ pub enum Story {
     Radio(Radio),
     Door(Door),
     Scene(Scene),
-    /// This player wants to skip the cutscene `name`.
-    SkipVote { name: u32 },
+    Part(Part),
     CarHit(CarHit),
     /// Upgrade GT(a): the mission gave the Story Host this weapon, or this much more ammo for it: the friend gets the same.
     Gift { weapon: u32, ammo: u16 },
+    Board(Board),
 }
 
 impl Story {
     /// Only the Story Host may say it, and whoever joins later is told.
     pub fn from_host_only(&self) -> bool {
-        matches!(self, Story::Marks(_) | Story::Objective { .. } | Story::Scene(_) | Story::Gift { .. })
+        matches!(self, Story::Marks(_) | Story::Objective { .. } | Story::Scene(_) | Story::Part(_) | Story::Gift { .. })
     }
 
     /// Numbers that a game could choke on never get past the server.
@@ -117,8 +147,11 @@ impl Story {
             Story::Marks(m) => m.iter().all(|m| place(&m.at) && m.radius.is_finite() && (0.0..20_000.0).contains(&m.radius)),
             Story::Door(d) => place(&d.at) && (-100..=100).contains(&d.open),
             Story::Scene(s) => s.name == 0 || (place(&s.at) && s.rot.iter().all(|c| c.is_finite() && c.abs() <= 1.01) && s.pos_ms < 3_600_000),
-            Story::Objective { .. } | Story::Radio(_) | Story::SkipVote { .. } | Story::CarHit(_) => true,
+            Story::Objective { .. } | Story::Radio(_) => true,
+            Story::CarHit(h) => place(&h.at),
+            Story::Part(p) => p.scene != 0 && p.name != 0 && p.model != 0,
             Story::Gift { weapon, ammo } => *weapon != 0 && *ammo <= 9999,
+            Story::Board(b) => b.model == 0 || (place(&b.at) && (-1..=14).contains(&b.seat)),
         }
     }
 
@@ -171,16 +204,14 @@ impl Story {
                     w.f32s(&s.rot);
                     w.f32s(&s.at);
                     w.u8(u8::from(s.can_skip));
+                    w.u8(s.people);
                 }
-            }
-            Story::SkipVote { name } => {
-                w.u8(6);
-                w.u32(*name);
             }
             Story::CarHit(h) => {
                 w.u8(7);
                 w.u8(h.car);
                 w.u32(h.model);
+                w.f32s(&h.at);
                 for part in [h.doors, h.tyres, h.windows, h.body, h.engine, u8::from(h.boom)] {
                     w.u8(part);
                 }
@@ -189,6 +220,20 @@ impl Story {
                 w.u8(8);
                 w.u32(*weapon);
                 w.u16(*ammo);
+            }
+            Story::Board(b) => {
+                w.u8(9);
+                w.u8(b.car);
+                w.u32(b.model);
+                w.f32s(&b.at);
+                w.u8(b.seat as u8);
+            }
+            Story::Part(p) => {
+                w.u8(10);
+                w.u32(p.scene);
+                w.u32(p.name);
+                w.u32(p.model);
+                encode_items(w, &p.items);
             }
         }
     }
@@ -230,12 +275,14 @@ impl Story {
                     rot: r.f32s()?,
                     at: r.f32s()?,
                     can_skip: r.u8()? != 0,
+                    people: r.u8()?,
                 }),
             },
-            6 => Story::SkipVote { name: r.u32()? },
+            // (6 was the friend's vote to skip a cutscene, until 0.12.0.)
             7 => Story::CarHit(CarHit {
                 car: r.u8()?,
                 model: r.u32()?,
+                at: r.f32s()?,
                 doors: r.u8()?,
                 tyres: r.u8()?,
                 windows: r.u8()?,
@@ -244,6 +291,8 @@ impl Story {
                 boom: r.u8()? != 0,
             }),
             8 => Story::Gift { weapon: r.u32()?, ammo: r.u16()? },
+            9 => Story::Board(Board { car: r.u8()?, model: r.u32()?, at: r.f32s()?, seat: r.u8()? as i8 }),
+            10 => Story::Part(Part { scene: r.u32()?, name: r.u32()?, model: r.u32()?, items: decode_items(r)? }),
             _ => return Err(Error::BadValue("story message")),
         })
     }
@@ -285,6 +334,7 @@ mod tests {
             rot: [0.0, 0.0, 0.707, 0.707],
             at: [1.0, -2.0, 3.5],
             can_skip: true,
+            people: 2,
         };
         for what in [
             Story::Marks(vec![mark; 3]),
@@ -294,9 +344,11 @@ mod tests {
             Story::Door(Door { model: 4, at: [0.5, 1.5, -2.5], open: -87, locked: true }),
             Story::Scene(scene),
             Story::Scene(Scene::default()),
-            Story::SkipVote { name: 5 },
+            Story::Part(Part { scene: 5, name: 0x257E_5BAC, model: 0x1545_B75D, items: vec![[1, 2], [3, 4]] }),
             Story::Gift { weapon: 0x298D_4E30, ammo: 120 },
-            Story::CarHit(CarHit { car: 2, model: 0xFB88_898F, doors: 1, tyres: 48, windows: 63, body: 128, engine: 250, boom: true }),
+            Story::Board(Board { car: 1, model: 0xFB88_898F, at: [-10.5, 2.25, 3.0], seat: -1 }),
+            Story::Board(Board::default()),
+            Story::CarHit(CarHit { car: 2, model: 0xFB88_898F, at: [1.5, -2.0, 30.0], doors: 1, tyres: 48, windows: 63, body: 128, engine: 250, boom: true }),
         ] {
             assert!(what.is_sane());
             assert_eq!(there_and_back(what.clone()), what);
@@ -310,6 +362,7 @@ mod tests {
             Story::Marks(vec![Mark::default(); 200]),
             Story::Objective { text: long.clone(), shown: true },
             Story::Radio(Radio { source: long.clone(), song: long.clone(), title: long, ..Default::default() }),
+            Story::Part(Part { items: vec![[1, 2]; 300], ..Default::default() }),
         ] {
             let p = Packet { header: Header::default(), events: vec![(1, Event::Story { id: 0, what })], msg: Message::Events };
             let len = p.encode().expect("fits").len();
@@ -322,6 +375,7 @@ mod tests {
         for bad in [f32::NAN, f32::INFINITY, 1e9] {
             assert!(!Story::Marks(vec![Mark { at: [0.0, bad, 0.0], ..Default::default() }]).is_sane());
             assert!(!Story::Door(Door { at: [bad, 0.0, 0.0], ..Default::default() }).is_sane());
+            assert!(!Story::Board(Board { model: 1, at: [bad, 0.0, 0.0], ..Default::default() }).is_sane());
             assert!(!Story::Scene(Scene { name: 1, at: [0.0, 0.0, bad], ..Default::default() }).is_sane());
             assert!(!Story::Scene(Scene { name: 1, rot: [bad, 0.0, 0.0, 1.0], ..Default::default() }).is_sane());
         }

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.5.4 — Upgrade GT(a) Launcher: online mode 0.12.0 for up to four players, even frame generation at low fps
+
+- **Online mode 0.12.0 (all players need it)**:
+  - **Up to four players** in one session (the server the launcher starts was limited to two).
+  - **Getting into a car is seen as it happens**: the others' copy walks to the door and gets in while the player does, instead of standing there and then being in the seat.
+  - **Less delay**: a player's place is sent with every frame of the game together with the time it was taken, and drawn from there; the marker on the map follows the car and not the last message.
+  - **The host leads the story**: only the Story Host starts missions, skips them and skips cutscenes. A mission the host has passed or skipped goes from the others' maps too, and a mission waits until everybody is near.
+  - **People in cutscenes are visible to the friends**: whoever the mission put into the scene itself is now sent with it, dressed as on the host's PC.
+  - **Fix: a friend's car blew up out of nothing**: damage said about a car now only counts for that very car, where it stood, and no longer for the next one of the same kind.
+  - **Fix: the longer you played, the slower it got**: cars the others left behind and wrecks stayed for good. They now go, one at a time, when nobody is near (or when there are too many).
+- **Frame generation on AMD cards shows its pictures evenly** (FSR, 2x): the generated picture and the game's own reached the screen almost together, followed by a long pause, so 40 fps looked like 20, and worse the lower the fps. They now go out from a queue of their own, evenly spaced from when the card has made them. Measured at 24 to 29 real fps: the longer of the two gaps is 53 to 66% of the frame (50 is even) instead of 85 to 92%, and none of the pictures is lost instead of 43 to 60 of 290. `LARP_FG_OWN_QUEUE=0` turns it off.
+- **Frame generation below 30 fps** no longer takes a fast car or a quick look round for a camera cut.
+
 ## 1.5.3 — Upgrade GT(a) Launcher: online mode 0.11.0, missions together
 
 - **Online mode 0.11.0 (both players need it)**:

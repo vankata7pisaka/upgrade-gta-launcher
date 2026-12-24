@@ -21,6 +21,10 @@ mod record;
 mod objects;
 #[path = "trainer.rs"]
 mod trainer;
+#[path = "boarding.rs"]
+mod boarding;
+#[path = "left.rs"]
+mod left;
 #[path = "car_hits.rs"]
 mod car_hits;
 #[path = "coop.rs"]
@@ -407,6 +411,28 @@ unsafe extern "C" fn callback(_: *mut hook::Regs) {
     crumb("out");
 }
 
+/// A body on its way out of a car its player has left.
+#[derive(Clone, Copy)]
+struct Leaving {
+    car: usize,
+    since: Instant,
+    /// What was asked of it so far: 0 the exit with its animation, 1 the one without, 2 it was lifted out.
+    asked: u8,
+}
+
+impl Leaving {
+    fn new(car: usize) -> Self {
+        Self { car, since: Instant::now(), asked: 0 }
+    }
+
+    /// What to do now with a body that still sits there: 1 out at once, 2 lifted out, 3 made anew. Each once: asked every
+    /// tick, the exit started over every tick, and the body rode on in the seat for minutes (23.12.2026).
+    fn next(asked: u8, gone: Duration) -> Option<u8> {
+        let due = [2_500, 3_500, 4_500][usize::from(asked.min(2))];
+        (gone >= Duration::from_millis(due)).then_some(asked + 1)
+    }
+}
+
 struct Actor {
     ptr: usize,
     generation: u32,
@@ -448,6 +474,36 @@ struct Actor {
 }
 
 impl Actor {
+    /// A ped we have just made: nothing on it yet.
+    fn made(ptr: usize, generation: u32, at: Vec3) -> Actor {
+        Actor {
+            ptr,
+            generation,
+            outfit: None,
+            outfit_applied: None,
+            origin: at,
+            last_goal: None,
+            off_since: None,
+            high_since: None,
+            high_fixed: None,
+            pinned: false,
+            was_jump: false,
+            was_climb: false,
+            arm_check: None,
+            arm_retries: 0,
+            aim_at: None,
+            held: None,
+            dressed: false,
+            killed: None,
+            own_outfit: false,
+            weapon_shown: 0,
+            arming: None,
+            ammo_seen: None,
+            health_seen: None,
+            aim: None,
+        }
+    }
+
     /// A117: a fresh actor for another ped (`ptr`), as `claim_ped` makes one: nothing of the old ped's outfit or
     /// tasks carries over.
     fn clone_for(&self, ptr: usize, generation: u32, at: Vec3) -> Actor {
@@ -672,6 +728,8 @@ struct World {
     cars_adopted: u64,
     /// When each player's vehicle entry was first seen (before a spawn we wait for theirs to stream).
     entry_wait: BTreeMap<u8, Instant>,
+    /// Since when the copy a player sits in has been a wreck.
+    wreck_since: BTreeMap<u8, Instant>,
     /// When a body was last put in a seat: the game takes a few ticks to report it, and asking again every tick
     /// starts the seating over each time.
     seat_asked: BTreeMap<u8, Instant>,
@@ -685,7 +743,9 @@ struct World {
     /// Bodies the game reports out of the car after an exit (A70).
     exits_clean: u64,
     /// Players getting out: (their car, since).
-    leaving: BTreeMap<u8, (usize, Instant)>,
+    leaving: BTreeMap<u8, Leaving>,
+    /// Bodies that would not get out of a seat: made anew.
+    remake: BTreeSet<u8>,
     /// Cars players left behind (still in the world); reused if someone gets back into one.
     parked: Vec<Car>,
     /// Per player, since when their body has been getting out of a car copy that is to go.
@@ -830,6 +890,7 @@ struct World {
     veh_last_mine: Option<(usize, u32)>,
     /// Per player, the car copy they last got out of (now in `parked`): their key 0 states apply to it.
     parked_of: BTreeMap<u8, usize>,
+    left: left::Left,
     /// 0.0.85: a standing player's car copy: the smallest gap to its spot so far and since when (blocked = no
     /// closer for 1.5 s).
     car_stuck: BTreeMap<usize, Standing>,
@@ -844,6 +905,7 @@ struct World {
     veh_status_have: BTreeMap<usize, [u8; 6]>,
     /// Upgrade GT(a): what our fire does to the others' cars.
     car_hits: car_hits::CarHits,
+    boarding: boarding::Boarding,
     scripts: scripts::Scripts,
     guns: guns::Guns,
     /// A116: shots played this tick (body, where), and the NPCs sent running (entity id, when).
@@ -1465,6 +1527,8 @@ impl World {
         if let Some(c) = v.colours {
             self.car_preset_want.insert(id, u32::from_le_bytes(c));
         }
+        let speed = v.vel[0].hypot(v.vel[1]).max(vel_hint[0].hypot(vel_hint[1])).min(70.0);
+        let boards = self.boards(id, body, Some(speed));
         // A125 (the tester's three-player session: "it worked for a little but then those cars showed up"):
         // a passenger was only put in another player's car when that car was within 4 m of where the
         // passenger said they were. The driver's car here follows the driver's reports, the passenger's
@@ -1473,7 +1537,6 @@ impl World {
         // other player's car, or in ours, within 4 m plus 0.6 s of travel; a car of its own made before
         // that car arrived is given up once the body sits in the shared one.
         if v.seat != 0 && v.seat != 0xff {
-            let speed = v.vel[0].hypot(v.vel[1]).min(70.0);
             let reach = 4.0 + speed * 0.6;
             let mine = unsafe { engine::ped_vehicle(engine::local_ped()) };
             let shared = self
@@ -1487,7 +1550,7 @@ impl World {
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((_, ptr)) = shared {
                 self.entry_wait.remove(&id);
-                if unsafe { engine::ped_vehicle(body) } != Some(ptr) && self.may_seat(id) {
+                if unsafe { engine::ped_vehicle(body) } != Some(ptr) && !boards && self.may_seat(id) {
                     self.seat_passenger(body, ptr, v.seat);
                 }
                 // Its own car goes only once the body is out of it (deleting a car can take its occupant).
@@ -1509,7 +1572,23 @@ impl World {
                 }
             }
         }
-        let stale = self.cars.get(&id).is_some_and(|c| !c.live() || (v.model != 0 && c.model != v.model));
+        // A wreck here, and they go on driving: theirs is whole, or it is their next one of the same kind.
+        let wrecked = self.cars.get(&id).filter(|c| c.live()).map(|c| c.ptr).filter(|c| self.copy_is_wreck(*c));
+        let drives_on = match wrecked {
+            Some(c) => {
+                let since = self.wreck_since.entry(id).or_insert_with(Instant::now).elapsed();
+                // SAFETY: a live vehicle.
+                since >= Duration::from_secs(4) || (since >= Duration::from_secs(1) && unsafe { engine::position(c) }.distance(at) > 15.0)
+            }
+            None => {
+                self.wreck_since.remove(&id);
+                false
+            }
+        };
+        let stale = drives_on || self.cars.get(&id).is_some_and(|c| !c.live() || (v.model != 0 && c.model != v.model));
+        if drives_on && !self.stale_since.contains_key(&id) {
+            crate::core::worldlog::event("player-car", &format!("#{id}'s is a wreck here and not there: another one"));
+        }
         if !stale {
             self.stale_since.remove(&id);
         } else if !self.retire_stale_car(id, body) {
@@ -1548,7 +1627,7 @@ impl World {
             let shared = self.cars.iter().find(|(_, c)| c.live() && unsafe { engine::position(c.ptr) }.distance(at) < 4.0).map(|(k, _)| *k);
             if let Some(owner) = shared {
                 let ptr = self.cars[&owner].ptr;
-                if unsafe { engine::ped_vehicle(body) } != Some(ptr) && self.may_seat(id) {
+                if unsafe { engine::ped_vehicle(body) } != Some(ptr) && !boards && self.may_seat(id) {
                     if v.seat == 0 {
                         unsafe { engine::seat_ped(body, ptr, 0) };
                     } else {
@@ -1565,7 +1644,7 @@ impl World {
                 .parked
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| v.model == 0 || c.model == v.model)
+                .filter(|(_, c)| (v.model == 0 || c.model == v.model) && !self.copy_is_wreck(c.ptr))
                 .map(|(i, c)| (unsafe { engine::position(c.ptr) }.distance(at), i))
                 .filter(|(d, _)| *d < 6.0)
                 .min_by(|a, b| a.0.total_cmp(&b.0));
@@ -1585,7 +1664,7 @@ impl World {
                     .live()
                     .into_iter()
                     .filter(|c| Some(*c) != mine && !ours.contains(c))
-                    .filter(|c| unsafe { engine::model_of(*c) } as u32 == v.model)
+                    .filter(|c| unsafe { engine::model_of(*c) } as u32 == v.model && !self.copy_is_wreck(*c))
                     .map(|c| (unsafe { engine::position(c) }.distance(at), c))
                     .filter(|(d, _)| *d < 3.5)
                     .min_by(|a, b| a.0.total_cmp(&b.0));
@@ -1598,15 +1677,18 @@ impl World {
                     // velocity we set takes (a70-08: stop-start movement).
                     self.cars.insert(id, Car { awake: false, seated: false, started: false, ..car });
                     self.entry_wait.remove(&id);
+                    self.models.done(id);
                     self.cars_adopted += 1;
                     return;
                 }
             }
             // Their car may not have streamed in here yet (just after a load): give it 1.5 s to
             // appear before spawning one, so we don't end up with two cars in one spot (a70-08).
+            // (Its model is asked for meanwhile. One that drives isn't where the one here would stand: it isn't waited for.)
             if v.model != 0 {
                 let since = *self.entry_wait.entry(id).or_insert_with(Instant::now);
-                if since.elapsed() < Duration::from_millis(1500) {
+                if since.elapsed() < Duration::from_millis(if speed > 3.0 { 300 } else { 1500 }) {
+                    let _ = self.models.vehicle(v.model, id, at);
                     return;
                 }
             }
@@ -1704,7 +1786,7 @@ impl World {
             }
             car.seated = inside;
             let asked = self.seat_asked.get(&id).is_some_and(|t| t.elapsed() < SEAT_AGAIN);
-            if !inside && !asked {
+            if !inside && !asked && !boards {
                 self.seat_asked.insert(id, Instant::now());
                 if v.seat == 0 || v.seat == 0xff {
                     engine::seat_ped(body, car.ptr, 0);
@@ -1876,6 +1958,9 @@ impl World {
             let dead = unsafe { engine::death_state(local) } >= g::death_state::DYING || h <= 0.0;
             if !dead && car_guard_on() {
                 self.car_guard(local);
+            }
+            if !dead {
+                self.board_tell(local);
             }
             self.weather_sync();
             self.scare_npcs(local);
@@ -2297,7 +2382,7 @@ impl World {
             if back {
                 *respawned += 1;
             }
-            if peer.is_some() && a.live() && !back {
+            if peer.is_some() && a.live() && !back && !self.remake.remove(id) {
                 return true;
             }
             a.release_outfit();
@@ -2427,6 +2512,7 @@ impl World {
         self.retry.retain(|id, _| peers.iter().any(|p| p.id == *id));
         self.parked.retain(|c| c.live());
         self.parked.iter_mut().for_each(Car::params_cleanup);
+        self.left_tick(local_ok.then_some(local), peers);
         self.test_cars.retain(|c| c.live());
         self.test_cars.iter_mut().for_each(Car::params_cleanup);
         let gone: Vec<u8> = self.cars.keys().copied().filter(|id| !peers.iter().any(|p| p.id == *id)).collect();
@@ -2443,6 +2529,7 @@ impl World {
             }
         }
         let n_stand_still = self.native(N_TASK_STAND_STILL);
+        let n_clear_now = self.native(N_CLEAR_PED_TASKS_IMMEDIATELY);
         let (n_hold_brake, n_hold_engine) = (self.native(N_SET_VEHICLE_HANDBRAKE), self.native(N_SET_VEHICLE_ENGINE_ON));
         let (n_jump, n_climb, n_duck) = (self.native(N_TASK_JUMP), self.native(N_TASK_CLIMB), self.native(N_TASK_DUCK));
         for p in peers.iter_mut() {
@@ -2538,6 +2625,11 @@ impl World {
                 }
             }
             let n_can_ragdoll = self.native(trainer::N_SET_PED_CAN_RAGDOLL);
+            let on_foot = p.vehicle.is_none() && !p.dead && !self.cars.contains_key(&p.id) && !self.leaving.contains_key(&p.id);
+            let body = self.actors.get(&p.id).filter(|a| on_foot && a.live() && a.killed.is_none()).map(|a| a.ptr);
+            let boards = body.is_some_and(|b| self.boards(p.id, b, None));
+            let riding = self.actors.get(&p.id).filter(|a| p.vehicle.is_some() && a.live() && a.dressed).map(|a| a.ptr);
+            let body_hurt = riding.and_then(|b| self.hurt_by_us(b));
             if let Some(actor) = self.actors.get_mut(&p.id) {
                 if !actor.own_outfit && actor.outfit.is_none() && actor.live() {
                     if let Some(items) = super::REMOTE_OUTFITS.lock().ok().and_then(|m| m.get(&p.id).cloned()).filter(|i| !i.is_empty()) {
@@ -2673,7 +2765,9 @@ impl World {
                     let (h, _) = unsafe { engine::health_and_max(actor.ptr) };
                     match actor.health_seen {
                         Some(before) if h < before - 0.5 => {
-                            if self.last_local_shot.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
+                            // (In a car: only what the game holds us for. A bump of the copy while our fire button was down
+                            // was a wound for its player.)
+                            if self.last_local_shot.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) && body_hurt != Some(false) {
                                 let dmg = (before - h).round().clamp(1.0, u16::MAX as f32) as u16;
                                 if let Ok(mut q) = super::LOCAL_HITS.lock() {
                                     if q.len() < 64 {
@@ -2722,7 +2816,8 @@ impl World {
                     }
                     self.drive_car(p.id, &v, body, p.velocity);
                     let cam = super::real::live_camera().or(p.camera);
-                    let head = [v.pos[0], v.pos[1], v.pos[2] + 1.4];
+                    let seen = self.seen_at(p);
+                    let head = [f64::from(seen.x), f64::from(seen.y), f64::from(seen.z) + 1.4];
                     p.dist = cam.map_or(f32::NAN, |c| c.distance(head) as f32);
                     p.tag = cam.and_then(|c| c.project(head));
                     p.behind_x = None;
@@ -2750,9 +2845,18 @@ impl World {
                             leave_vehicle(actor.ptr, car.ptr, false);
                         }
                     }
-                    self.leaving.insert(p.id, (car.ptr, Instant::now()));
+                    self.leaving.insert(p.id, Leaving::new(car.ptr));
                     self.parked_of.insert(p.id, car.ptr);
                     self.parked.push(car);
+                }
+                if boards {
+                    let cam = super::real::live_camera().or(p.camera);
+                    // SAFETY: a live body.
+                    let at = unsafe { engine::position(actor.ptr) };
+                    let head = [f64::from(at.x), f64::from(at.y), f64::from(at.z) + TAG_ABOVE_ROOT];
+                    p.dist = cam.map_or(f32::NAN, |c| c.distance(head) as f32);
+                    p.tag = cam.and_then(|c| c.project(head));
+                    continue; // it gets into a car by itself
                 }
                 // A passenger rides in someone else's car (ours, or another player's), so there was no car of
                 // their own above to get out of: the body stayed in the seat after its player had got out.
@@ -2760,22 +2864,36 @@ impl World {
                     if let Some(veh) = unsafe { engine::ped_vehicle(actor.ptr) } {
                         self.exits += 1;
                         unsafe { leave_vehicle(actor.ptr, veh, false) };
-                        self.leaving.insert(p.id, (veh, Instant::now()));
+                        self.leaving.insert(p.id, Leaving::new(veh));
                         PASSENGERS_LEFT.fetch_add(1, Relaxed);
                         crate::core::worldlog::event("passenger-out", &p.name);
                     }
                 }
-                if let Some((veh, since)) = self.leaving.get(&p.id).copied() {
-                    let inside = unsafe { engine::ped_vehicle(actor.ptr) } == Some(veh);
-                    if !inside {
+                if let Some(l) = self.leaving.get(&p.id).copied() {
+                    if unsafe { engine::ped_vehicle(actor.ptr) } != Some(l.car) {
                         self.leaving.remove(&p.id);
                         self.exits_clean += 1;
-                    } else if since.elapsed() >= Duration::from_millis(2500) {
-                        unsafe { leave_vehicle(actor.ptr, veh, true) };
-                        if since.elapsed() >= Duration::from_secs(4) {
-                            self.leaving.remove(&p.id);
-                        }
                     } else {
+                        let step = Leaving::next(l.asked, l.since.elapsed());
+                        if let (Some(step), Some(l)) = (step, self.leaving.get_mut(&p.id)) {
+                            l.asked = step;
+                            crate::core::worldlog::event("body-out", &format!("#{} still in the seat: {}", p.id, ["", "out at once", "lifted out", "made anew"][usize::from(step)]));
+                        }
+                        match step {
+                            // SAFETY: a live body in a live car (the game says it sits in it).
+                            Some(1) => unsafe { leave_vehicle(actor.ptr, l.car, true) },
+                            Some(2) => unsafe {
+                                if let Some(n) = n_clear_now {
+                                    cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(actor.ptr))), 0);
+                                }
+                                engine::set_ped_position(actor.ptr, p.at, true);
+                            },
+                            Some(_) => {
+                                self.leaving.remove(&p.id);
+                                self.remake.insert(p.id);
+                            }
+                            None => {}
+                        }
                         continue; // let the exit animation play before walking them on
                     }
                 }
@@ -3045,7 +3163,7 @@ impl World {
             .map(|p| super::blips::BlipPeer {
                 id: p.id,
                 name: &p.name,
-                at: p.vehicle.as_ref().map_or(p.at, |v| Vec3::new(v.pos[0] as f32, v.pos[1] as f32, v.pos[2] as f32)),
+                at: self.seen_at(p),
                 dead: p.dead,
                 in_vehicle: p.vehicle.is_some(),
             })
@@ -3056,6 +3174,21 @@ impl World {
             self.world_log_tick(local, peers);
         }
         self.tags(peers);
+    }
+
+    /// Where a player is on this screen: where the car stands that their body sits in here, or the body itself. By their own
+    /// word a friend in our own car was 200 ms behind it, 4 to 13 m on the map at speed (23.12.2026).
+    fn seen_at(&self, p: &Peer) -> Vec3 {
+        let said = p.vehicle.as_ref().map_or(p.at, |v| Vec3::new(v.pos[0] as f32, v.pos[1] as f32, v.pos[2] as f32));
+        let Some(body) = self.actors.get(&p.id).filter(|a| a.live()).map(|a| a.ptr) else { return said };
+        // SAFETY: a live body, and the live vehicle it sits in.
+        unsafe {
+            let (ent, most) = match p.vehicle {
+                Some(_) => (engine::ped_vehicle(body).or_else(|| self.cars.get(&p.id).filter(|c| c.live()).map(|c| c.ptr)), 60.0),
+                None => (Some(body), 12.0),
+            };
+            ent.map(|e| engine::position(e)).filter(|at| at.is_finite() && at.distance(said) < most).unwrap_or(said)
+        }
     }
 
     fn tags(&mut self, peers: &[Peer]) {
@@ -3136,8 +3269,8 @@ impl World {
         }
         let extent = self.extent.unwrap_or([1920.0, 1080.0]);
         // Upgrade GT(a): no world tags over the pause menu or the map (they were placed from the world camera
-        // behind it, e.g. on the map's side bar).
-        let game_menu = super::pause::menu_open();
+        // behind it, e.g. on the map's side bar), nor over a cutscene.
+        let game_menu = super::pause::menu_open() || self.together.in_scene();
         let mut marks: Vec<(u8, Mark)> = peers
             .iter()
             .filter(|p| !self.menu.hide_tags && !game_menu && self.actors.get(&p.id).is_some_and(|a| a.dressed))
@@ -3470,6 +3603,7 @@ impl World {
             .chain(std::iter::once(local))
             .chain(mine_car)
             .chain(self.trainer.own_peds())
+            .chain(self.together.on_stage())
             .collect();
         let radius = AMBIENT_RADIUS_M as f32;
         let yaw_quat = |h: f32| [0.0, 0.0, (h * 0.5).sin(), (h * 0.5).cos()];
@@ -4035,7 +4169,7 @@ impl World {
                 // A117 (0.0.86): our own ped of the same model on the host's ped's spot (store staff both games
                 // made the same way) becomes its copy, any time: one clerk, and our game's own scripts keep it.
                 if staff_claim_on() && !self.amb_swap.contains_key(&e.key) {
-                    let taken: Vec<usize> = self.actors.values().map(|a| a.ptr).chain(self.amb_peds.values().map(|(a, _, _, _)| a.ptr)).collect();
+                    let taken: Vec<usize> = self.actors.values().map(|a| a.ptr).chain(self.amb_peds.values().map(|(a, _, _, _)| a.ptr)).chain(self.together.on_stage()).collect();
                     let local = engine::local_ped();
                     // SAFETY: live pool peds; plain reads.
                     let near = unsafe {
@@ -5717,7 +5851,7 @@ let full = ped_has_health(ped);
     /// marked dressed (the title dressed it).
     fn claim_ped(&mut self, model: u32, at: Vec3, in_car: bool, now: Instant) -> Option<Actor> {
         let local = engine::local_ped();
-        let taken: Vec<usize> = self.actors.values().map(|a| a.ptr).chain(self.amb_peds.values().map(|(a, _, _, _)| a.ptr)).chain(self.amb_swap.values().map(|s| s.0)).chain(std::iter::once(local)).collect();
+        let taken: Vec<usize> = self.actors.values().map(|a| a.ptr).chain(self.amb_peds.values().map(|(a, _, _, _)| a.ptr)).chain(self.amb_swap.values().map(|s| s.0)).chain(self.together.on_stage()).chain(std::iter::once(local)).collect();
         self.swap_candidate = None;
         // SAFETY: live pool peds; positions and models are plain reads.
         let ptr = unsafe {
@@ -6038,7 +6172,7 @@ let full = ped_has_health(ped);
 
     fn clear_local_walkers(&mut self, local: usize, max: usize) {
         let me = unsafe { engine::position(local) };
-        let keep: Vec<usize> = self.actors.values().map(|a| a.ptr).chain(self.amb_peds.values().map(|(a, _, _, _)| a.ptr)).chain(self.amb_swap.values().map(|s| s.0)).collect();
+        let keep: Vec<usize> = self.actors.values().map(|a| a.ptr).chain(self.amb_peds.values().map(|(a, _, _, _)| a.ptr)).chain(self.amb_swap.values().map(|s| s.0)).chain(self.together.on_stage()).collect();
         let live = engine::Pool::Peds.live();
         // Forget peds that are gone or whose pool slot is someone else now.
         self.delete_tried.retain(|p, (g, _)| engine::Pool::Peds.slot_of(*p) == Some(*g));
@@ -6175,6 +6309,7 @@ let full = ped_has_health(ped);
             .chain(self.amb_cars.values().map(|(c, _, _)| c.ptr))
             .chain(self.amb_parked.values().map(|(c, _, _)| c.ptr))
             .chain(mine)
+            .chain(self.together.on_stage())
             .collect();
         let bodies: Vec<usize> = self.actors.values().map(|a| a.ptr).collect();
         let peds = engine::Pool::Peds.live();
@@ -8603,6 +8738,7 @@ const N_GET_SEAT_PED_IS_USING: u64 = 0xDDD5_FF1A_B189_34A8;
 const N_IS_VEHICLE_SEAT_FREE: u64 = 0x355B_131B_1FAD_3E4E;
 const N_SET_PED_INTO_VEHICLE: u64 = 0x61E3_F9C2_08A4_F29D;
 const N_TASK_ENTER_VEHICLE: u64 = 0xB92F_6357_3DF1_AF55;
+const N_GET_JACK_TARGET: u64 = 0x6042_CBD2_AB79_5862;
 
 /// A114: the title's vehicle part queries and setters (handlers read from 1.0.2.1; the door and tyre ones
 /// look the part's component up and return on a miss).

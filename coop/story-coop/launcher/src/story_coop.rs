@@ -1022,7 +1022,7 @@ pub fn write_server_toml_nobom(kit_dir: &Path, cfg: &CoopLauncherConfig) -> io::
          save_sync_port = {}\n\
          bind = \"0.0.0.0\"\n\
          password = \"{pw_esc}\"\n\
-         max_players = 2\n\
+         max_players = 4\n\
          name = \"GTA VI Story Co-op (Jason & Lucia)\"\n\
          description = \"Online Story Mode Co-op with shared savegame\"\n\
          tags = \"story, coop, jason, lucia\"\n\

@@ -222,7 +222,8 @@ fn the_car_ahead_of_the_host_stays_ahead_of_the_host() {
         assert!(worst < 0.3, "the gap was off by {worst} m");
         assert!(worst_step < 0.15, "it moved unevenly, by {worst_step} m");
     }
-    assert!(late[1] + 20 < late[0], "more updates, less delay: {late:?} ms");
+    // (Until 0.12.0 60 and 30 ms. What is on the way is drawn ahead now, and evenly: the two checks above.)
+    assert!(late.iter().all(|ms| *ms < 20), "a good line, no delay of our own: {late:?} ms");
 }
 
 /// The friend drives into a standing car of the host's and pushes it for 3 s, then it stands again. On the host's

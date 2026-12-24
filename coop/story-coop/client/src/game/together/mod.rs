@@ -5,7 +5,7 @@
 //! - [`radio`]: a car's radio plays the same for everyone who hears it, the radio plugin's stations included.
 //! - [`doors`]: a door of a building that one player opens is open for the other; one that the mission unlocked for the
 //!   host is unlocked for the friend.
-//! - [`scene`]: the mission's cutscenes play on the friend's screen too, and both can vote to skip them.
+//! - [`scene`]: the mission's cutscenes play on the friend's screen too. The host alone can skip them.
 //!
 //! What goes between the games is `revived_proto::Story`; it waits in `game::STORY_OUT` and `game::STORY_IN`.
 
@@ -16,6 +16,7 @@ mod marks;
 mod plugin;
 mod radio;
 mod scene;
+pub(in crate::game) use scene::cast_lines;
 pub(super) mod sites;
 mod words;
 
@@ -36,6 +37,16 @@ pub(super) struct Together {
 }
 
 impl Together {
+    /// The people and cars of the cutscene that plays here: they aren't our own world's, which is kept empty near the host.
+    pub(super) fn on_stage(&self) -> impl Iterator<Item = usize> + '_ {
+        self.scene.stage.iter().copied()
+    }
+
+    /// A cutscene fills the screen: nothing of ours over it.
+    pub(super) fn in_scene(&self) -> bool {
+        self.scene.plays()
+    }
+
     /// Another session: its server knows nothing of what the last one was told.
     fn in_session(&mut self, no: u32) {
         if std::mem::replace(&mut self.session, no) != no {
@@ -89,11 +100,9 @@ impl World {
                 Story::Marks(marks) => self.together.marks.theirs(marks),
                 Story::Objective { text, shown } => self.together.words.theirs(text, shown),
                 Story::Scene(s) => self.together.scene.theirs(s),
-                Story::SkipVote { name } => {
-                    let who = peers.iter().find(|p| p.id == from).map_or("Your partner", |p| p.name.as_str());
-                    self.together.scene.their_vote(name, who, hosting);
-                }
+                Story::Part(p) => self.together.scene.theirs_too(p),
                 Story::CarHit(hit) => self.car_hit_heard(local, from, hit),
+                Story::Board(b) => self.board_heard(local, from, b),
                 Story::Gift { weapon, ammo } => self.gift_heard(local, weapon, ammo),
                 Story::Radio(r) => self.together.radio.theirs(from, r),
                 Story::Door(d) => self.together.doors.theirs(d, Some(from) == host),
@@ -108,7 +117,7 @@ impl World {
         crumb("story-doors");
         self.doors_tick(local, in_coop && !peers.is_empty(), hosting, hosting || with_host);
         crumb("story-scene");
-        self.scene_tick(local, hosting, with_host, !peers.is_empty());
+        self.scene_tick(local, hosting, with_host);
         crumb("story-guns");
         self.guns_tick(local, role, hosting, in_coop, !peers.is_empty());
     }

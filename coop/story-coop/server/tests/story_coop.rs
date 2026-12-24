@@ -625,7 +625,7 @@ fn play(srv: &mut Server, clients: &mut [(ClientLink, SocketAddr)], from: u64, s
     (from + 1..=from + steps).flat_map(|s| pump(srv, clients, near, s * TICK_US)).collect()
 }
 
-/// 0.9.0: markers, the objective and cutscenes come from the Story Host alone; radio, doors and votes from either.
+/// 0.9.0: markers, the objective and cutscenes come from the Story Host alone; radio and doors from either.
 #[test]
 fn only_the_story_host_tells_the_story_and_a_late_friend_hears_it() {
     let mut srv = coop_server();
@@ -646,14 +646,14 @@ fn only_the_story_host_tells_the_story_and_a_late_friend_hears_it() {
         assert!(got.contains(&(1, what.clone())), "{what:?} in {got:?}");
     }
 
-    // The friend can't tell the story, but their car's radio, a door and a vote reach the host.
+    // The friend can't tell the story, but their car's radio and a door reach the host.
     let radio = Story::Radio(Radio { car: 2, station: 77, ..Default::default() });
     let door = Story::Door(Door { model: 3, at: [1.0, 2.0, 3.0], open: 90, locked: false });
-    for what in [Story::Marks(Vec::new()), radio.clone(), door.clone(), Story::SkipVote { name: 44 }] {
+    for what in [Story::Marks(Vec::new()), radio.clone(), door.clone()] {
         clients[1].0.send_event(Event::Story { id: 0, what });
     }
     let got = story_of(&play(&mut srv, &mut clients, 45, 20), 0);
-    assert_eq!(got, vec![(2, radio), (2, door), (2, Story::SkipVote { name: 44 })]);
+    assert_eq!(got, vec![(2, radio), (2, door)]);
 
     // A place that is no place goes nowhere.
     clients[1].0.send_event(Event::Story { id: 0, what: Story::Door(Door { at: [f32::NAN, 0.0, 0.0], ..Default::default() }) });

@@ -6,7 +6,7 @@ use super::*;
 pub const VER: [u16; 3] = [0, 8, 0];
 
 /// How far past the newest report things are drawn on purpose (0 before 0.7.1).
-pub const AHEAD_US: u64 = revived_net::AHEAD_US;
+pub const AHEAD_US: u64 = revived_net::AHEAD_DRIVING_US;
 
 /// What comes in wakes the mod's loop. (Until 0.8.0 only events did, and this test had it all taken in the moment it
 /// came: it said 28 and 34 ms where the mod had 40 and 46.)
@@ -84,15 +84,18 @@ pub fn check(all: &[Quality]) {
     // Games that hang for a moment again and again, as on 22.12.2026: 232 and 177 ms late, the friend 280 and 165 ms,
     // when 3 waits in 128 were passed over.
     let (all, rough) = all.split_at(most.len());
-    assert_eq!(rough.len(), 2);
+    let (rough, worst) = rough.split_at(2);
+    let [worst] = worst else { panic!("{} cases more", worst.len()) };
     for q in rough {
-        assert!(q.delay_ms < 40.0 && q.friend_ms < 40.0 && q.now_off_m < 1.5, "{q:?}");
-        assert!(q.car_off_m < 0.8 && q.traffic_off_m < 0.8 && q.friend_off_m < 0.25 && q.shake < 1.2, "{q:?}");
+        assert!(q.delay_ms < 25.0 && q.friend_ms < 25.0 && q.now_off_m < 1.0, "{q:?}");
+        assert!(q.car_off_m < 0.9 && q.traffic_off_m < 0.9 && q.friend_off_m < 0.25 && q.shake < 1.6, "{q:?}");
     }
+    // Both games hanging every sixth frame: 143 ms late and 4.8 m off with what drives drawn 80 ms ahead at most.
+    assert!(worst.delay_ms < 90.0 && worst.now_off_m < 3.5 && worst.car_off_m < 1.3, "{worst:?}");
     for (q, delay) in all.iter().zip(most) {
         assert!(q.delay_ms < delay && q.friend_ms < delay, "{q:?}");
-        assert!(q.car_off_m < 0.36 && q.traffic_off_m < 0.3 && q.gap_off_m < 0.29 && q.now_off_m < 0.7, "{q:?}");
-        assert!(q.shake < 0.65 && q.kbytes < 110.0, "{q:?}");
+        assert!(q.car_off_m < 0.42 && q.traffic_off_m < 0.36 && q.gap_off_m < 0.35 && q.now_off_m < 0.45, "{q:?}");
+        assert!(q.shake < 0.9 && q.kbytes < 110.0, "{q:?}");
     }
     // What is said twice costs something only where packets get lost. (0.7.1 drew the last two 84 and 70 ms late, and
     // the friend 76 ms on both.)
@@ -101,7 +104,7 @@ pub fn check(all: &[Quality]) {
     }
     // Without hitches or lag spikes it is even.
     for i in [0, 1, 4, 5, 6, 7, 9] {
-        assert!(all[i].shake < 0.18 && all[i].car_off_m < 0.32 && all[i].friend_off_m < 0.25, "{i}: {:?}", all[i]);
+        assert!(all[i].shake < 0.2 && all[i].car_off_m < 0.4 && all[i].friend_off_m < 0.25, "{i}: {:?}", all[i]);
     }
     assert!(all[0].dry_pct < 1.0, "{:?}", all[0]);
 }

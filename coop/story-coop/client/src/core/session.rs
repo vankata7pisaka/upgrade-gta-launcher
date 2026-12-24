@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use revived_net::proto::{ambient_flags, coop_flags, coop_role, AmbientEntity, Event, PlayerState, RefuseReason, Story};
-use revived_net::{InterpBuffer, LinkDelay, SampleKind};
+use revived_net::{InterpBuffer, LinkDelay, SampleKind, AHEAD_DRIVING_US};
 
 use crate::game::{Camera, GameApi, PuppetId};
 
@@ -599,6 +599,7 @@ impl Session {
                     }
                     if let Some(now) = self.server_now() {
                         if let Some(newest) = self.ambient.newest_us.filter(|n| server_time_us > *n) {
+                            self.ambient.link.ahead_us = AHEAD_DRIVING_US;
                             self.ambient.link.arrived(newest, now);
                         }
                     }

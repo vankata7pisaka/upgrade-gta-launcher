@@ -82,7 +82,7 @@ You have **three seamless ways** to play solo-character missions:
   - **With the Custom Radio plugin on both PCs** its stations are shared too. The two live stations are found by their name in `stations.txt`. On **Custom** both hear the same song if both have it (a music file with the same file name, or the same YouTube link); otherwise the game says which song the other one is playing. Plex, Spotify and Apple Music are not shared. Both PCs need the plugin's newest build for this; with an older one only the station is shared.
 - **Doors of buildings.** A door one of you opens or shuts does the same for the other. A door the Host's mission unlocked is unlocked for the Partner while they are with the Host.
 - **Cutscenes.** A Partner within `220 m` of the Host watches the mission's cutscenes as well, at the same place in them.
-  - **Skipping:** the Host's normal skip button works as always and ends it for both. Or vote: hold **Enter** (or **A / Cross**); when both have voted, it is skipped, if the game allows skipping at that moment.
+  - **Skipping:** only the Host can, with the normal skip button; it ends the cutscene for everybody.
   - **If the Partner's game closes during one,** that cutscene is never shown on that PC again (`Larp\mods\story-coop-skipped-scenes.txt`; delete the file to try again). All of them can be turned off in **F8 -> Story Co-op -> Watch the host's cutscenes**.
 
 ## How the World Stays the Same on Both PCs

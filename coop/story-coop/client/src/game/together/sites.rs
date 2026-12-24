@@ -51,9 +51,13 @@ fun!(SCENE_GET_ORIGIN, 0x006d_d980, [0x56 0x57 0x53 0x48 0x83 0xec 0x30 0x83 0x7
 fun!(SCENE_SET_ORIGIN, 0x00e2_c600, [0x56 0x57 0x53 0x48 0x83 0xec 0x30 0x83 0x79 0x08 0x00 0x0f 0x84 0x9c 0x00 0x00]);
 fun!(SCENE_CAN_SKIP, 0x0316_0340, [0x56 0x57 0x53 0x48 0x83 0xec 0x30 0x83 0x79 0x08 0x00 0x74 0x5e 0x8b 0x51 0x08]);
 fun!(SCENE_SKIP, 0x0316_02a0, [0x56 0x57 0x48 0x83 0xec 0x28 0x83 0x79 0x08 0x00 0x0f 0x84 0x86 0x00 0x00 0x00]);
+// `u32 (SceneHandle*, u32 name, CEntity*, u8 0, void* 0)`: the entry of that name is this entity from now on.
+fun!(SCENE_SET_PERSON, 0x0052_2a80, [0x41 0x57 0x41 0x56 0x41 0x55 0x41 0x54 0x56 0x57 0x55 0x53 0x48 0x81 0xec 0x88]);
 fun!(SCENE_FIND, 0x04ed_a870, [0x41 0x57 0x41 0x56 0x41 0x55 0x41 0x54 0x56 0x57 0x55 0x53 0x48 0x83 0xec 0x28]);
 // `u32 CurrentCutscene()`: the id of the cutscene on the screen, 0 = none.
 fun!(SCENE_CURRENT, 0x04da_3590, [0x8b 0x05 0x46 0xf9 0x25 0x03 0xc3 0xcc 0xcc 0xcc 0xcc 0xcc 0xcc 0xcc 0xcc 0xcc]);
+// `CEntity* (u32 reference)`: whom a reference in an entry means (index, which pool, generation); 0 when they are gone.
+fun!(ENTITY_OF, 0x04dd_0bd0, [0x89 0xc8 0x25 0xff 0xff 0x01 0x00 0x3d 0xff 0xff 0x01 0x00 0x74 0x4f 0xba 0x11]);
 /// The class of the handle the functions above take.
 pub const SCENE_HANDLE_CLASS: usize = 0x0670_d520;
 /// In a scene: name hash, 64-bit asset id, flags, playlist hash.
@@ -61,6 +65,18 @@ pub const SCENE_NAME: usize = 0x5c;
 pub const SCENE_GUID: usize = 0x70;
 pub const SCENE_FLAGS: usize = 0x80;
 pub const SCENE_LIST: usize = 0x9a8;
+/// Its entries by name (people, cars, things, cameras...): groups of 16, each 16 tags (0x80 and up: empty), then 16 times
+/// `{ name: u32, entry: *Entry }`.
+pub const SCENE_GROUPS: usize = 0x4d0;
+pub const SCENE_ENTRIES: usize = 0x4e0;
+pub const GROUP_SIZE: usize = 0x110;
+/// An entry says what it is by this function of its class (`mov eax, KIND; ret`), as the game itself asks it.
+pub const ENTRY_KIND: usize = 0x30;
+pub const PERSON: u32 = 2;
+pub const CAR: u32 = 3;
+/// Who gave an entry its entity (0 nobody, 1 the scene made it, 2 the script), and which it is (for [`ENTITY_OF`]).
+pub const ENTRY_GIVEN: usize = 0x108;
+pub const ENTRY_WHO: usize = 0x110;
 
 /// What the scene functions take: a class pointer, the scene's id, and nothing else of ours.
 #[repr(C, align(16))]
@@ -100,9 +116,10 @@ const _: () = {
 
 const OBJECTIVE: [&Fun; 6] = [&OBJECTIVE_SET, &OBJECTIVE_SHOW, &OBJECTIVE_CLEAR, &OBJECTIVE_OWNER, &SCRIPT_LOCK, &SCRIPT_UNLOCK];
 const DOOR: [&Fun; 1] = [&IS_DOOR];
-const SCENE: [&Fun; 16] = [
+const SCENE: [&Fun; 18] = [
     &SCENE_CREATE, &SCENE_KEEP, &SCENE_LET_GO, &SCENE_LOAD, &SCENE_IS_LOADED, &SCENE_START, &SCENE_IS_FINISHED, &SCENE_ABORT,
     &SCENE_TIME, &SCENE_SEEK, &SCENE_GET_ORIGIN, &SCENE_SET_ORIGIN, &SCENE_CAN_SKIP, &SCENE_SKIP, &SCENE_FIND, &SCENE_CURRENT,
+    &SCENE_SET_PERSON, &ENTITY_OF,
 ];
 
 pub static OBJECTIVE_OK: AtomicBool = AtomicBool::new(false);

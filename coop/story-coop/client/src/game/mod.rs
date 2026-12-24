@@ -150,7 +150,8 @@ fn story_replaces(new: &Story, old: &Story) -> bool {
         (Story::Marks(_), Story::Marks(_)) | (Story::Objective { .. }, Story::Objective { .. }) | (Story::Scene(_), Story::Scene(_)) => true,
         (Story::Radio(a), Story::Radio(b)) => a.car == b.car,
         (Story::Door(a), Story::Door(b)) => a.model == b.model && a.at == b.at,
-        (Story::SkipVote { name: a }, Story::SkipVote { name: b }) => a == b,
+        (Story::Board(_), Story::Board(_)) => true,
+        (Story::Part(a), Story::Part(b)) => a.scene == b.scene && a.name == b.name,
         _ => false,
     }
 }
@@ -158,7 +159,8 @@ fn story_replaces(new: &Story, old: &Story) -> bool {
 /// Puts a story message where the game side picks it up.
 pub fn story_in(id: u8, what: Story) {
     if let Ok(mut q) = STORY_IN.lock() {
-        q.retain(|(_, old)| !story_replaces(&what, old));
+        // (Two friends getting into cars are two things.)
+        q.retain(|(who, old)| !(story_replaces(&what, old) && (*who == id || what.from_host_only())));
         if q.len() >= MAX_STORY_INBOX {
             let door = q.iter().position(|(_, s)| matches!(s, Story::Door(_))).unwrap_or(0);
             q.remove(door);

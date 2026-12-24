@@ -103,6 +103,28 @@ impl RealGame {
         [USER_PAUSE, MENU_PAUSE, SYS_PAUSE].iter().any(|&rva| mem::global::<u8>(rva).is_some_and(|v| v != 0))
     }
 
+    /// Who stopped it, for the log.
+    pub fn frozen_by() -> String {
+        let set = |rva| mem::global::<u8>(rva).is_some_and(|v| v != 0);
+        let by = [(USER_PAUSE, "script"), (MENU_PAUSE, "menu"), (SYS_PAUSE, "system"), (UI_FRONTEND_ACTIVE, "front end")];
+        let by = by.iter().filter(|(rva, _)| set(*rva)).map(|(_, name)| *name).collect::<Vec<_>>().join(", ");
+        format!("{by}; tokens {:?}; window {}", Self::pause_tokens(), if in_front() { "in front" } else { "behind" })
+    }
+
+    /// The kinds of the pause tokens held now (`0x22269B0` takes one: 1 = a screen or the system, 2 = the ground here isn't
+    /// loaded yet). The title keeps them in a pool of its own: storage, size of one, and a bit for each that is taken.
+    fn pause_tokens() -> Vec<u8> {
+        let (Some(at), Some(size), Some(bits)) = (mem::global::<usize>(0x744_62B0), mem::global::<usize>(0x744_62C8), mem::global::<usize>(0x744_62E0)) else {
+            return Vec::new();
+        };
+        if !mem::ptr_ok(at) || !mem::ptr_ok(bits) || !(1..=64).contains(&size) {
+            return Vec::new();
+        }
+        // SAFETY: checked pointers of the title's pool; it never moves, and what is read may be stale, not wild.
+        let taken = unsafe { (bits as *const u32).read_volatile() };
+        (0..16).filter(|i| taken >> i & 1 != 0).map(|i| unsafe { ((at + i * size) as *const u8).read_volatile() }).collect()
+    }
+
     /// The camera that renders the frame, unless it isn't the gameplay one (cutscene).
     pub fn gameplay_camera_dominant() -> bool {
         match (mem::global_ptr(CAM_DOMINANT_DIRECTOR), mem::global_ptr(CAM_GAMEPLAY_DIRECTOR)) {
@@ -194,6 +216,23 @@ fn car_velocity(tracked: [f32; 3]) -> [f32; 3] {
         Some((v, at)) if at.elapsed().as_millis() < 60 && (0..3).all(|i| (v[i] - tracked[i]).abs() < 15.0) => v,
         _ => tracked,
     }
+}
+
+/// The window in front is the game's.
+#[cfg(windows)]
+pub fn in_front() -> bool {
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut process = 0;
+    // SAFETY: plain queries; a null window gives process 0.
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), &mut process);
+        process == GetCurrentProcessId()
+    }
+}
+#[cfg(not(windows))]
+pub fn in_front() -> bool {
+    true
 }
 
 /// What the game last had so is asked of it again after this long without a frame (a loading screen, a menu).

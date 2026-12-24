@@ -64,6 +64,8 @@ pub(super) struct Cmd {
     kill_tries: u32,
     /// `bodyfire`: (body, weapon, ammo before, IS_PED_SHOOTING ticks, since, mode).
     fire_watch: Option<(usize, u32, Option<i32>, u32, Instant, String)>,
+    /// `enter_body`: (body, car, since, last line, label).
+    enter_watch: Option<(usize, usize, Instant, Instant, String)>,
     /// `align`: time zero for `until`.
     zero: Option<Instant>,
 }
@@ -106,6 +108,25 @@ impl World {
                     self.cmd.log.push(format!("bodyfire: mode={mode} live={live} ammo {before:?} -> {after:?} shooting_ticks={}", ticks + shooting as u32));
                 } else {
                     self.cmd.fire_watch = Some((bp, weapon, before, ticks + shooting as u32, since, mode));
+                }
+            }
+            if let Some((bp, car, since, last, label)) = self.cmd.enter_watch.take() {
+                let live = self.actors.values().any(|x| x.ptr == bp && x.live()) && engine::Pool::Vehicles.slot_of(car).is_some();
+                let inside = live && engine::ped_vehicle(bp) == Some(car);
+                let due = last.elapsed() >= Duration::from_millis(500);
+                if live && (due || inside) {
+                    let h = Handle(engine::script_handle(bp));
+                    let entering = self.native(N_GET_VEHICLE_PED_IS_ENTERING).map(|n| cmd::invoke(n, Args::new().handle(h).bool(false), 2).handle());
+                    let seat = self.native(N_GET_SEAT_PED_IS_TRYING_TO_ENTER).map(|n| cmd::invoke(n, Args::new().handle(h), 1).i32());
+                    let (at, to) = (engine::position(bp), engine::position(car));
+                    let v = engine::velocity(bp).unwrap_or_default();
+                    let pulls = self.native(N_GET_JACK_TARGET).map(|n| cmd::invoke(n, Args::new().handle(h), 2).handle()).is_some_and(|t| !t.is_none());
+                    let me_in = engine::ped_vehicle(local).is_some();
+                    self.cmd.log.push(format!("enter_body: {label} pulls={pulls} me_in={me_in} {:.1} s at=({:.2},{:.2},{:.2}) {:.2} m from it, speed {:.2}, entering={} seat={seat:?} inside={inside}",
+                        since.elapsed().as_secs_f32(), at.x, at.y, at.z, at.distance(to), v.x.hypot(v.y), entering.is_some_and(|e| !e.is_none())));
+                }
+                if live && !inside && since.elapsed() < Duration::from_secs(9) {
+                    self.cmd.enter_watch = Some((bp, car, since, if due { Instant::now() } else { last }, label));
                 }
             }
             if let Some((h, since)) = self.cmd.wearing {
@@ -767,6 +788,31 @@ impl World {
                     self.body_extra.clear();
                     self.body_worn.clear();
                     format!("body ref mode {mode}, inject={}", b == Some("inject"))
+                }
+                "enter_body" => {
+                    // enter_body [SEAT] [car=MODEL]: the nearest player's body on foot gets into the vehicle nearest to it (of that
+                    // kind), as `Story::Board` does it; logged every 0.5 s for 9 s.
+                    let seat = a.and_then(|w| w.parse::<i32>().ok()).unwrap_or(0);
+                    let kind = line.split_whitespace().find_map(|w| w.strip_prefix("car=")).and_then(|m| u32::from_str_radix(m, 16).ok());
+                    let me_at = engine::position(local);
+                    let body = self.actors.iter().filter(|(_, x)| x.live() && engine::ped_vehicle(x.ptr).is_none()).map(|(id, x)| (engine::position(x.ptr).distance(me_at), *id, x.ptr)).min_by(|x, y| x.0.total_cmp(&y.0));
+                    let car = body.and_then(|(_, _, bp)| engine::Pool::Vehicles.live().into_iter().filter(|c| kind.is_none_or(|m| engine::model_of(*c) as u32 == m)).map(|c| (engine::position(c).distance(engine::position(bp)), c)).min_by(|x, y| x.0.total_cmp(&y.0)));
+                    // `group=HASH`: only puts all bodies in that relationship group.
+                    let group = line.split_whitespace().find_map(|w| w.strip_prefix("group=")).and_then(|m| u32::from_str_radix(m, 16).ok());
+                    match (body, car) {
+                        _ if group.is_some() => {
+                            for x in self.actors.values().filter(|x| x.live()) {
+                                cmd::call(&g::SET_PED_RELATIONSHIP_GROUP, Args::new().handle(Handle(engine::script_handle(x.ptr))).u32(group.unwrap_or(0)), 0);
+                            }
+                            "grouped".to_string()
+                        }
+                        (Some((_, id, bp)), Some((d, car))) => {
+                            self.board_start(local, id, bp, car, seat);
+                            self.cmd.enter_watch = Some((bp, car, Instant::now(), Instant::now() - Duration::from_secs(1), format!("seat {seat}")));
+                            format!("#{id} into {:08x} {d:.1} m away", engine::model_of(car) as u32)
+                        }
+                        _ => "no body on foot, or no car".into(),
+                    }
                 }
                 "bodyfire" => {
                     // bodyfire MODE: make the nearest player's body fire its gun 30 m ahead, to find what plays
@@ -1506,6 +1552,39 @@ impl World {
                     }
                     _ => "usage: script_state HASH N".into(),
                 },
+                // `stage LABEL [M]`: the scenes that run, and everybody within M metres with what they wear.
+                // `cast`: how the game holds the people and cars of every cutscene it has loaded.
+                "cast" => {
+                    let lines = crate::game::dedicated::together::cast_lines();
+                    let n = lines.len();
+                    self.cmd.log.extend(lines);
+                    format!("{n} lines")
+                }
+                "stage" => {
+                    let label = a.unwrap_or("-");
+                    for s in engine::anim_scenes().iter().filter(|s| engine::is_cutscene(s) || s.def_flags & 0x44 != 0) {
+                        self.cmd.log.push(format!("stage: label={label} scene {:08x} id={} kind={} state={} time={:.1}/{:.1} flags={:02x}", s.name_hash, s.id, s.kind, s.state, s.time, s.duration, s.def_flags));
+                    }
+                    let (here, most) = (engine::position(local), b.and_then(|v| v.parse().ok()).unwrap_or(40.0));
+                    let mut near: Vec<(f32, usize)> = engine::Pool::Peds.live().into_iter().map(|p| (engine::position(p).distance(here), p)).filter(|(d, _)| *d < most).collect();
+                    near.sort_by(|x, y| x.0.total_cmp(&y.0));
+                    for (d, p) in near.into_iter().take(40) {
+                        let who = if p == local {
+                            "me".into()
+                        } else if let Some((id, x)) = self.actors.iter().find(|(_, x)| x.ptr == p) {
+                            format!("player#{id} dressed={}", x.dressed)
+                        } else if let Some((k, (x, ..))) = self.amb_peds.iter().find(|(_, (x, ..))| x.ptr == p) {
+                            format!("copy#{k:04x} dressed={}", x.dressed)
+                        } else {
+                            "own".into()
+                        };
+                        let worn = read_outfit(p).unwrap_or_default();
+                        let (items, _, refs) = outfit_unpack(&worn);
+                        let at = engine::position(p);
+                        self.cmd.log.push(format!("stage: label={label} {d:.1} m {:08x} {who} at=({:.1},{:.1},{:.1}) items={} refs={refs:x?} default={:x?}", engine::model_of(p) as u32, at.x, at.y, at.z, items.len(), preset_default(engine::model_of(p))));
+                    }
+                    "logged".into()
+                }
                 // `skip`: F8 "Skip this mission", confirmed.
                 "skip" => {
                     crate::game::COOP_SKIP_MISSION_REQ.store(true, std::sync::atomic::Ordering::Release);

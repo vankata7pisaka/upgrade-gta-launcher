@@ -493,6 +493,8 @@ fn the_hosts_world_is_drawn_soon_and_smoothly() {
         // The session of 22.12.2026: 24.6 and 19.3 frames a second, a ping of 46 ms, and both drawn 250 to 350 ms late.
         Case { name: "25 and 19 fps, 1 frame in 12 long", lag: (14_000, 18_000), fps: (25, 19), rough: 12, ..framed },
         Case { name: "25 and 19 fps, 1 in 25, 1% lost", lag: (14_000, 18_000), loss: 100, fps: (25, 19), rough: 25, ..framed },
+        // The session of 23.12.2026: the same link, both games at about 20 and hanging more often; 80 to 140 ms late.
+        Case { name: "20 and 20 fps, 1 frame in 6 long", lag: (14_000, 18_000), fps: (20, 20), rough: 6, ..framed },
     ];
     println!("{:<34} {:>8} {:>6} {:>8} {:>8} {:>8} {:>8} {:>7} {:>6} {:>9} {:>9} {:>8}", "", "delay", "dry", "car off", "traffic", "gap off", "shake", "kB/s", "pkt/s", "friend", "off", "now off");
     let mut all = Vec::new();

@@ -323,6 +323,7 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
     let mut woken = false;
     let (mut frame_seen, mut news_seen) = (0, 0);
     let mut was_in_world = false;
+    let mut was_in_front = true;
     let mut stable_since = Instant::now();
     // REVIVED_RECORD_PATH: the local player's walk in revived-bot's path format, 10 lines a second.
     let mut record = std::env::var("REVIVED_RECORD_PATH").ok().and_then(|p| {
@@ -383,8 +384,16 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
                 let t = record_t0.get_or_insert_with(Instant::now).elapsed().as_secs_f64();
                 rec_line = session.path_line(t);
             }
+            let front = crate::game::real::in_front();
+            if front != was_in_front {
+                was_in_front = front;
+                out_log.line(if front { "the game's window is in front again" } else { "another window is in front of the game's" });
+            }
             if session.in_world != was_in_world {
                 was_in_world = session.in_world;
+                if !was_in_world && session.in_menu {
+                    out_log.line(&format!("stopped by: {}", crate::game::real::RealGame::frozen_by()));
+                }
                 out_log.line(if was_in_world {
                     "in the world"
                 } else if session.in_menu {

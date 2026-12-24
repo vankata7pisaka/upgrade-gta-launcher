@@ -363,7 +363,7 @@ pub const MAX_OUTFIT: usize = 64;
 pub const MAX_LOOK: usize = 200;
 
 /// Outfit items: count u8 (at most [`MAX_OUTFIT`], more are cut), then `[hash u32, variant u32]` each.
-fn encode_items(w: &mut Writer, items: &[[u32; 2]]) {
+pub(crate) fn encode_items(w: &mut Writer, items: &[[u32; 2]]) {
     let n = items.len().min(MAX_OUTFIT);
     w.u8(n as u8);
     for [hash, variant] in &items[..n] {
@@ -372,7 +372,7 @@ fn encode_items(w: &mut Writer, items: &[[u32; 2]]) {
     }
 }
 
-fn decode_items(r: &mut Reader) -> Result<Vec<[u32; 2]>> {
+pub(crate) fn decode_items(r: &mut Reader) -> Result<Vec<[u32; 2]>> {
     let n = (r.u8()? as usize).min(MAX_OUTFIT);
     let mut items = Vec::with_capacity(n);
     for _ in 0..n {

@@ -18,7 +18,7 @@ mod udp;
 pub use client::{raw, ClientConfig, ClientLink, LinkEvent, LinkState, BYE_UNKNOWN, HELLO_RESEND_US, PARTING_AHEAD, PING_EVERY_US, SERVER_TIMEOUT_US};
 pub use clock::{ClockSync, Sample};
 pub use conn::{Connection, Received, Stats};
-pub use interp::{drawn_later, InterpBuffer, LinkDelay, SampleKind, AHEAD_US, DEFAULT_DELAY_US, DEFAULT_MAX_EXTRAPOLATION_US, MAX_DELAY_US};
+pub use interp::{drawn_later, InterpBuffer, LinkDelay, SampleKind, AHEAD_DRIVING_US, AHEAD_US, DEFAULT_DELAY_US, DEFAULT_MAX_EXTRAPOLATION_US, MAX_DELAY_US};
 pub use prompt::{run_promptly, NAP};
 pub use seq::{seq_diff, seq_newer};
 pub use udp::Socket;

@@ -14,8 +14,8 @@ use crate::motion::{arc, coast, is_jump, turn_rate, Pace};
 pub const DEFAULT_DELAY_US: u64 = 100_000;
 /// Nothing heard for longer than this: the player counts as lost (and comes to a stop, see `motion::coast`).
 pub const DEFAULT_MAX_EXTRAPOLATION_US: u64 = 250_000;
-/// What the delay learns stays within these.
-pub const MIN_DELAY_US: u64 = 15_000;
+/// What the delay learns stays within these. (15 ms at least until 0.12.0: 40 cm of a car's way that nothing was won by.)
+pub const MIN_DELAY_US: u64 = 0;
 pub const MAX_DELAY_US: u64 = 200_000;
 /// Kept on top of the waits it covers.
 const DELAY_MARGIN_US: u64 = 5_000;
@@ -24,6 +24,10 @@ const DELAY_MARGIN_US: u64 = 5_000;
 /// ask for that much. On such a link 80 ms brings the other's car from 2.5 m to about 1.3 m of where it really is; it costs
 /// some evenness when a hitch comes (`client/tests/net_quality.rs`). Who brakes at 8 m/s² is 3 cm off for it.
 pub const AHEAD_US: u64 = 80_000;
+/// The same for what drives. A car can't turn on the spot: 150 ms further on it is 9 cm off when it brakes at 8 m/s²,
+/// while 100 ms late at 30 m/s it is 3 m behind its place, and so is its dot on the map (23.12.2026: Gosheto's car was
+/// drawn 80 to 140 ms late over a ping of 35 ms, as games at 20 to 25 frames a second ask for that much).
+pub const AHEAD_DRIVING_US: u64 = 160_000;
 /// A longer wait than this is a pause or a lost link, not jitter: the delay doesn't follow it.
 const MAX_JITTER_US: u64 = 600_000;
 /// The waits looked at (4 to 6 s of them), and how many of the longest are passed over. One hitch of the other game
@@ -50,7 +54,7 @@ const CAPACITY: usize = 32;
 /// Where a sample came from, for logs and for dimming a tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SampleKind {
-    /// Between two snapshots, or past the newest one by no more than was meant (`AHEAD_US`).
+    /// Between two snapshots, or past the newest one by no more than was meant (`LinkDelay::ahead_us`).
     Interpolated,
     /// Before the oldest snapshot we hold (just joined): the oldest one as is.
     Oldest,
@@ -67,6 +71,8 @@ pub struct LinkDelay {
     /// Never less than this: what belongs on one timeline (the host's player and its traffic) shares the larger
     /// delay of the two.
     pub floor_us: u64,
+    /// How far past the newest update it may be drawn ([`AHEAD_US`], or [`AHEAD_DRIVING_US`]).
+    pub ahead_us: u64,
     /// The last [`WAITS`] waits for a fresh update (µs), in turn, and how many there were.
     waits: [u32; WAITS],
     seen: usize,
@@ -77,7 +83,7 @@ pub struct LinkDelay {
 
 impl Default for LinkDelay {
     fn default() -> Self {
-        Self { delay_us: DEFAULT_DELAY_US, floor_us: 0, waits: [0; WAITS], seen: 0, need_us: DEFAULT_DELAY_US, last_sample_us: None }
+        Self { delay_us: DEFAULT_DELAY_US, floor_us: 0, ahead_us: AHEAD_US, waits: [0; WAITS], seen: 0, need_us: DEFAULT_DELAY_US, last_sample_us: None }
     }
 }
 
@@ -95,7 +101,7 @@ impl LinkDelay {
             let mut sorted = self.waits;
             let at = n - 1 - n * PASSED_OVER / WAITS;
             self.need_us = u64::from(*sorted[..n].select_nth_unstable(at).1) + DELAY_MARGIN_US;
-            self.need_us = self.need_us.saturating_sub(AHEAD_US);
+            self.need_us = self.need_us.saturating_sub(self.ahead_us);
         }
     }
 
@@ -147,6 +153,7 @@ impl InterpBuffer {
     /// stopped and caught up each time.
     pub fn push_at(&mut self, t_us: u64, state: PlayerState, server_now_us: u64) {
         if let Some(newest) = self.newest_time().filter(|n| t_us > *n) {
+            self.link.ahead_us = if state.vehicle.is_some() { AHEAD_DRIVING_US } else { AHEAD_US };
             self.link.arrived(newest, server_now_us);
         }
         self.push(t_us, state);
@@ -208,7 +215,7 @@ impl InterpBuffer {
         } else {
             let dt = t - t0;
             let kind = match dt {
-                0..=AHEAD_US => SampleKind::Interpolated,
+                _ if dt <= self.link.ahead_us => SampleKind::Interpolated,
                 _ if dt > self.max_extrapolation_us => SampleKind::Frozen,
                 _ => SampleKind::Extrapolated,
             };

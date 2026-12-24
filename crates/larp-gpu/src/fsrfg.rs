@@ -399,6 +399,57 @@ fn let_presenter_sleep(api: &ffx::Api, swap: &mut ffx::Context) {
     }
 }
 
+/// `LARP_LOG_SHOWN=1`: a line every 5 s with when the screen really changed picture (DXGI's own statistics), to see
+/// how evenly the generated pictures come between the title's. For measuring only: it looks a thousand times a second.
+pub(crate) fn trace_shown(swap_chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain3) {
+    use windows::Win32::Graphics::Dxgi::DXGI_FRAME_STATISTICS;
+    if std::env::var_os("LARP_LOG_SHOWN").is_none_or(|v| v == "0") {
+        return;
+    }
+    let raw = swap_chain.clone().into_raw() as usize;
+    let look = move || {
+        // SAFETY: the reference taken above, kept for the run as the runtime's swap chain is.
+        let chain = unsafe { windows::Win32::Graphics::Dxgi::IDXGISwapChain3::from_raw(raw as *mut c_void) };
+        let mut hz = 0i64;
+        // SAFETY: writes the one number.
+        unsafe { windows_sys::Win32::System::Performance::QueryPerformanceFrequency(&mut hz) };
+        let ms = |ticks: i64| ticks as f64 * 1000.0 / hz.max(1) as f64;
+        let mut last: Option<DXGI_FRAME_STATISTICS> = None;
+        let (mut steps, mut unseen, mut errors) = (Vec::<f64>::new(), 0u32, 0u32);
+        let mut since = std::time::Instant::now();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            let mut now = DXGI_FRAME_STATISTICS::default();
+            // SAFETY: a live swap chain; it fills the description.
+            if unsafe { chain.GetFrameStatistics(&mut now) }.is_err() {
+                errors += 1;
+            } else if last.is_none_or(|l| l.PresentCount != now.PresentCount) {
+                if let Some(l) = last {
+                    steps.push(ms(now.SyncQPCTime - l.SyncQPCTime));
+                    unseen += now.PresentCount.wrapping_sub(l.PresentCount).saturating_sub(1);
+                }
+                last = Some(now);
+            }
+            if since.elapsed().as_secs() >= 5 {
+                since = std::time::Instant::now();
+                // Of each two neighbours, how much of their time the longer one takes: 50% is even, 100% is one picture.
+                let mut uneven: Vec<f64> = steps.windows(2).map(|w| w[0].max(w[1]) / (w[0] + w[1]).max(0.001) * 100.0).collect();
+                uneven.sort_by(f64::total_cmp);
+                let mid = uneven.get(uneven.len() / 2).copied().unwrap_or(0.0);
+                let tail: Vec<String> = steps.iter().rev().take(24).rev().map(|s| format!("{s:.0}")).collect();
+                tracing::info!(
+                    "shown: {} changes in 5 s, {unseen} never seen, the longer of two takes {mid:.0}% (50 is even), {errors} errors; last ms: {}",
+                    steps.len(),
+                    tail.join(" ")
+                );
+                steps.clear();
+                (unseen, errors) = (0, 0);
+            }
+        }
+    };
+    let _ = std::thread::Builder::new().name("shown".into()).spawn(look);
+}
+
 /// `FFX_FRAMEGENERATION_SWAPCHAIN_DX12_VERSION` (4.0.0).
 const SWAP_CHAIN_VERSION: u32 = 4 << 22;
 

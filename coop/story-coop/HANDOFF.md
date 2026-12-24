@@ -1,3 +1,37 @@
+# Handoff: Story Co-op 0.12.0
+
+## 0.12.0 (Upgrade GT(a), 2026-12-24): up to four players, the host leads
+
+Wire format changed (0.11.0 can't join): `Story::Board` (tag 9), `Story::Part` (tag 10), `CarHit.at`, `Scene.people`; tag 6
+(the skip vote) is retired.
+
+- `client/src/game/boarding.rs`: a player's game says which car and seat they are getting into (`GET_VEHICLE_PED_IS_ENTERING`)
+  and the body here does it itself (`TASK_ENTER_VEHICLE`). What hasn't sat down in time is put in the seat, as before.
+  What the game does with that task (24.12.2026): beside a driver of another relationship group it refuses within 0.5 s
+  (so body and driver are in group PLAYER meanwhile); a body busy with something else is refused for a second or two (it
+  stops first, and is asked again up to 4 times); parked cars of the street are locked for it (it tries the door, then goes
+  on with its player); **on the wrong side of a car with somebody in it, it pulls them out and slides across**, whatever the
+  flags. So the body goes round the car with its player first, and `GET_JACK_TARGET` naming one of us stops it.
+- Delay: what drives is drawn up to 160 ms ahead of its last update (`AHEAD_DRIVING_US`), 80 ms on foot; the least buffer is 0.
+  A player's dot and name are where their body or car stands here (`seen_at`), not where they last said they were.
+- `car_hits.rs`: our fire is what the game's own record of a car's damage says (`HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY`), not
+  everything within 1.5 s of the fire button; an explosion made here for another player is nobody's; a hit is about the car
+  that stood there (`CarHit.at`). A copy that is a wreck while its player drives on is made anew.
+- `scripts.rs`: the host's mission waits for the furthest player. The others start and skip none, whatever their own F8 says.
+- `together/marks.rs`: between missions the host tells where one can be begun; of its own mission starts a friend's map shows
+  only those (`BLIP_MODIFIER_HIDDEN`).
+- `together/scene.rs`: the people a mission puts into a scene are not part of the scene's own file, so the friend saw it
+  empty. The host tells each (`Story::Part`: model and outfit), the friend makes them and adds them to the scene
+  (rva 0x522a80; **0x197b5b0 is the one that takes one out**). `SCENE_CURRENT` names a scene only once it plays. The loading
+  screens are scenes too (`LOADING_LIST`). Cars a mission puts into a scene are only written to the log so far.
+  What an entry of a scene is: the function at vtable + 0x30 (2 person, 3 car, 4 object); + 0x110 the entity (`ENTITY_OF`).
+- `client/src/game/left.rs`: cars players left here and wrecks that were replaced go again, one every 2 s at most. The game
+  never took one away: 27 burning wrecks after 2.5 minutes, and 21 fps instead of 30.
+- Script commands: GTA VI's hash is the complement of GTA V's with its two halves swapped
+  (`!((v5 << 32) | (v5 >> 32))`); about one in four of V's is gone (e.g. door locks, `SET_PED_CAN_BE_DRAGGED_OUT`).
+- Test commands: `stage LABEL [M]`, `cast`, `enter_body [SEAT] [car=MODEL] [group=HASH]`; bot: `COOP_BOT_SCENE`,
+  `COOP_BOT_PARTS` (or `@FILE`), `COOP_BOT_BOARD`, `COOP_BOT_ROUND`, `COOP_BOT_SITS`, `COOP_BOT_STILL`.
+
 # Handoff: Story Co-op 0.9.5
 
 ## 0.11.0 (Upgrade GT(a), 2026-12-23): missions together
@@ -187,7 +221,7 @@ Everything is in `client/src/game/together/`, one file each; what goes between t
 | `words.rs` | objective line | the game's cached-objective line, only written while empty or ours |
 | `radio.rs`, `plugin.rs` | car radio | AUDIO script commands; the plugin through two exports (`cr_coop_state`, `cr_coop_follow`) |
 | `doors.rs` | doors | OBJECT door commands; unlocked through the scripts' flag layer, given back afterwards; the friend's game never unlocks the host's |
-| `scene.rs` | cutscenes, skip vote | the scene is made, loaded, placed, started and let go of as the game's own code does |
+| `scene.rs` | cutscenes and the people in them | the scene is made, loaded, placed, started and let go of as the game's own code does |
 | `sites.rs` | addresses | 23 functions with their first 16 bytes; a group whose bytes differ stays off |
 
 Radio plugin (`..\radio-mod\custom-radio`): `coop_radio.hpp`, `coop_tick` in `plugin.cpp`, `RadioEngine::follow`.

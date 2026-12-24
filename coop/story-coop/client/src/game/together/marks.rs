@@ -5,15 +5,30 @@
 //! is full of anyway (shops). (Upgrade GT(a): until 0.10.0 only those that said a script holds them, which none does in this
 //! version of the game: no marker ever reached the friend.)
 //! What the friend's map has itself (same kind, same place) is not put there twice.
+//!
+//! **Where a mission can be begun** is the host's to say as well (0.12.0). The friend's game is as far in the story as it
+//! was when it loaded, and nothing the host plays or skips takes its markers away: Gosheto still saw the start of a
+//! mission that had been skipped. So the host tells those markers while no mission runs, and of its own the friend's map
+//! shows only the ones the host has too. The rest is hidden, not removed, and comes back when nobody leads any more.
 
 use super::*;
 use crate::game::mem;
 use revived_proto::{Mark, MAX_MARKS};
 use std::collections::BTreeSet;
-use viper_rt::engine::gameui as ui;
+use viper_rt::{engine::gameui as ui, hash::joaat};
 
 const N_GET_BLIP_COORDS: u64 = 0x6842_59FC_DFE3_CE68;
 const LOOK_EVERY: Duration = Duration::from_millis(400);
+/// The kinds of marker a mission begins at.
+const STARTS: [u32; 5] = [
+    joaat("BLIP_STYLE_MISSION"),
+    joaat("BLIP_STYLE_MISSION_STORY"),
+    joaat("BLIP_STYLE_MISSION_SIDE"),
+    joaat("BLIP_STYLE_MISSION_HEIST"),
+    joaat("BLIP_STYLE_MISSION_RADIUS"),
+];
+/// The look the game itself gives a marker nobody is to see.
+const HIDDEN: u32 = joaat("BLIP_MODIFIER_HIDDEN");
 /// A marker that moved less than this is where it was.
 const MOVED_M: f32 = 1.0;
 const SAME_PLACE_M: f32 = 4.0;
@@ -34,6 +49,8 @@ pub(super) struct Marks {
     /// As the friend: what the host has, and what stands for it on our map.
     want: Option<Vec<Mark>>,
     shown: BTreeMap<u32, Shown>,
+    /// The mission starts of our own map that we hid.
+    hid: BTreeSet<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -116,6 +133,12 @@ fn crowd(kinds: impl Iterator<Item = u32>) -> BTreeSet<u32> {
     n.into_iter().filter(|(_, n)| *n >= 5).map(|(k, _)| k).collect()
 }
 
+/// Of our own map's mission starts, those the host's has not (`theirs`: what the host told).
+fn not_the_hosts(own: &[(u32, [f32; 3])], theirs: &[Mark]) -> BTreeSet<u32> {
+    let same = |at: [f32; 3]| theirs.iter().any(|m| STARTS.contains(&m.kind) && !far(m.at, at, SAME_PLACE_M));
+    own.iter().filter(|(_, at)| !same(*at)).map(|(id, _)| *id).collect()
+}
+
 /// Worth telling: another set of markers, another look, or one that moved.
 fn differs(a: &[Mark], b: &[Mark]) -> bool {
     a.len() != b.len()
@@ -163,7 +186,64 @@ impl World {
             self.together.marks.before = None;
             self.together.marks.idle.clear();
         }
+        self.starts_hide(in_coop && !hosting);
         self.marks_show(hosting);
+    }
+
+    /// Where the marker is; `None` for one that is gone or nowhere.
+    fn blip_at(&mut self, id: u32) -> Option<Vec3> {
+        let coords = self.native(N_GET_BLIP_COORDS)?;
+        // SAFETY: GET_BLIP_COORDS(id) -> Vector3; 0, 0, 0 for a marker that is gone.
+        let at = unsafe { cmd::invoke(coords, Args::new().u32(id), 2) }.vec3();
+        (at.is_finite() && (at.x.abs() >= 0.01 || at.y.abs() >= 0.01)).then_some(at)
+    }
+
+    /// The host's side while no mission runs: where one can be begun.
+    fn starts(&mut self, all: &[Blip]) -> Vec<Mark> {
+        let mut out = Vec::new();
+        for b in all.iter().filter(|b| STARTS.contains(&b.kind)) {
+            if self.blips.is_ours(b.id) || ui::blip_styles(b.id).contains(&HIDDEN) {
+                continue;
+            }
+            if let Some(at) = self.blip_at(b.id) {
+                out.push(Mark { key: b.id, kind: b.kind, style: 0, at: [at.x, at.y, at.z], radius: b.radius.min(20_000.0).floor() });
+            }
+        }
+        out.sort_by_key(|m| m.key);
+        out.truncate(MAX_MARKS);
+        out
+    }
+
+    /// The friend's side: of our own mission starts only those the host has too. `led`: somebody else is the Story Host.
+    fn starts_hide(&mut self, led: bool) {
+        if ui::blip_mgr() == 0 {
+            self.together.marks.hid.clear();
+            return;
+        }
+        let theirs = if led { self.together.marks.want.clone() } else { None };
+        let hide = match theirs {
+            Some(theirs) => {
+                let ours: Vec<u32> = self.together.marks.shown.values().map(|s| s.blip).collect();
+                let own: Vec<u32> = blips().iter().filter(|b| STARTS.contains(&b.kind) && !ours.contains(&b.id)).map(|b| b.id).collect();
+                let own: Vec<(u32, [f32; 3])> = own.into_iter().filter_map(|id| self.blip_at(id).map(|at| (id, [at.x, at.y, at.z]))).collect();
+                not_the_hosts(&own, &theirs)
+            }
+            None => BTreeSet::new(),
+        };
+        let t = &mut self.together.marks;
+        if hide != t.hid {
+            crate::core::worldlog::event("marks", &format!("{} of our own mission starts are not the host's: hidden", hide.len()));
+        }
+        for id in t.hid.difference(&hide) {
+            ui::set_blip_style(*id, HIDDEN, false);
+        }
+        for id in &hide {
+            // (again whenever the game's own script gave the marker its looks anew)
+            if !ui::blip_styles(*id).contains(&HIDDEN) {
+                ui::set_blip_style(*id, HIDDEN, true);
+            }
+        }
+        t.hid = hide;
     }
 
     /// The Story Host's side. `say`: there is somebody to tell.
@@ -178,7 +258,8 @@ impl World {
                 t.idle.entry(b.id).or_insert_with(Instant::now);
             }
             if say {
-                self.marks_say(Vec::new());
+                let starts = self.starts(&all);
+                self.marks_say(starts);
             }
             return;
         }
@@ -215,7 +296,7 @@ impl World {
     fn marks_say(&mut self, marks: Vec<Mark>) {
         let t = &mut self.together.marks;
         if crate::game::LOCAL_ID.load(Relaxed) != 0 && t.told.as_ref().is_none_or(|old| differs(old, &marks)) {
-            crate::core::worldlog::event("marks", &format!("{} of the mission's markers", marks.len()));
+            crate::core::worldlog::event("marks", &format!("{} markers for the others", marks.len()));
             crate::game::story_out(Story::Marks(marks.clone()));
             t.told = Some(marks);
         }
@@ -330,6 +411,16 @@ mod tests {
     #[test]
     fn a_shop_that_turns_up_during_a_mission_is_not_the_missions() {
         assert_eq!(crowd([7, 7, 3, 7, 7, 3, 7].into_iter()), BTreeSet::from([7]));
+    }
+
+    #[test]
+    fn a_mission_the_host_has_done_is_no_start_for_the_friend() {
+        let own = [(5, [10.0, 0.0, 0.0]), (6, [900.0, 0.0, 0.0])];
+        let start = |x: f32| Mark { kind: STARTS[0], ..mark(1, x) };
+        assert_eq!(not_the_hosts(&own, &[start(11.0)]), BTreeSet::from([6]));
+        assert_eq!(not_the_hosts(&own, &[]), BTreeSet::from([5, 6]), "the host is on a mission, or has none to begin");
+        assert_eq!(not_the_hosts(&own, &[mark(1, 10.0)]), BTreeSet::from([5, 6]), "a shop there is no mission");
+        assert_eq!((STARTS[0], HIDDEN), (0x63b8_3205, 0xb946_aef0), "as seen in the game");
     }
 
     #[test]

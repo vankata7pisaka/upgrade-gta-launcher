@@ -345,7 +345,7 @@ fn write_server_toml(host_dir: &Path, c: &CoopConfig) -> Result<PathBuf> {
          save_sync_port = {SYNC_PORT}\n\
          bind = \"0.0.0.0\"\n\
          password = \"{}\"\n\
-         max_players = 2\n\
+         max_players = 4\n\
          name = \"Upgrade GT(a) Story Co-op\"\n\
          lobby = \"local\"\n\
          story_coop = true\n\

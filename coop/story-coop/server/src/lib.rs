@@ -819,8 +819,6 @@ impl Server {
                 Event::Story { what, .. } if self.cfg.story_coop && what.is_sane() => {
                     let allowed = if what.from_host_only() {
                         self.story_host_id == Some(id)
-                    } else if matches!(what, Story::SkipVote { .. }) {
-                        true
                     } else if matches!(&what, Story::CarHit(h) if h.car != id && !self.players.contains_key(&h.car)) {
                         false
                     } else {

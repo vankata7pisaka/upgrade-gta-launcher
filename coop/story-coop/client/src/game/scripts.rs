@@ -83,7 +83,7 @@ pub(super) struct Script {
     pub state: u8,
 }
 
-/// The friend this near is with the host: a mission may begin. (A little further once they were.)
+/// The friends this near are with the host: a mission may begin. (A little further once they were.)
 const WITH_M: f32 = 60.0;
 /// A mission that has been on this long goes on by itself, whatever other scripts of its own it starts.
 const UNDER_WAY: Duration = Duration::from_secs(5);
@@ -104,14 +104,25 @@ enum Rule {
     Stop,
 }
 
-/// `lock`: missions are played together (F8). `friend`: how far the nearest other player is; `None`: nobody else is here.
-/// `under_way`: a mission has been on for a while.
-fn rule(lock: bool, hosting: bool, in_coop: bool, friend: Option<f32>, under_way: bool) -> Rule {
-    match (lock && in_coop, hosting) {
+/// `lock`: the host's missions wait for the others (F8, the host's to switch off). `furthest`: how far the furthest of the
+/// other players is; `None`: nobody else is here. `under_way`: a mission has been on for a while.
+fn rule(lock: bool, hosting: bool, in_coop: bool, furthest: Option<f32>, under_way: bool) -> Rule {
+    match (in_coop, hosting) {
         (false, _) => Rule::Free,
-        (_, _) if under_way => Rule::Free,
+        (true, _) if under_way => Rule::Free,
+        // Whatever their own switch says: until 0.12.0 a friend could turn it off and play a story of their own.
         (true, false) => Rule::Stop,
-        (true, true) => if friend.is_none_or(|m| m <= WITH_M) { Rule::Free } else { Rule::Wait },
+        (true, true) => if !lock || furthest.is_none_or(|m| m <= WITH_M) { Rule::Free } else { Rule::Wait },
+    }
+}
+
+/// Who the mission waits for: "Yani" or "Gosheto and Yani".
+fn waits_for<'a>(others: impl Iterator<Item = (&'a str, f32)>) -> String {
+    let away: Vec<&str> = others.filter(|(_, m)| *m > WITH_M).map(|(n, _)| n).collect();
+    match away.split_last() {
+        None => "your partner".into(),
+        Some((one, [])) => (*one).into(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
 }
 
@@ -216,8 +227,7 @@ impl World {
         let lock = crate::game::COOP_LOCK_MISSIONS.load(Relaxed);
         // SAFETY: the live local ped (the caller's check).
         let here = unsafe { engine::position(local) };
-        let nearest = peers.iter().min_by(|a, b| a.at.distance(here).total_cmp(&b.at.distance(here)));
-        let friend = nearest.map(|p| p.at.distance(here));
+        let friend = peers.iter().map(|p| p.at.distance(here)).max_by(f32::total_cmp);
         let flag = coop::mission_flag_active();
         // (The flag of a mission that waits: it isn't under way, however long it is up.)
         if flag && !self.scripts.waiting() {
@@ -266,7 +276,7 @@ impl World {
                     // Said for as long as it waits: the game stands there and nothing else tells why.
                     if self.scripts.said.is_none_or(|t| t.elapsed() >= SAY_WAIT) {
                         self.scripts.said = Some(Instant::now());
-                        let who = nearest.map_or("your partner", |p| p.name.as_str());
+                        let who = waits_for(peers.iter().map(|p| (p.name.as_str(), p.at.distance(here))));
                         crate::game::notice(format!("The mission waits for {who} (within {WITH_M:.0} m)"));
                     }
                 }
@@ -318,13 +328,20 @@ mod tests {
         assert_eq!(rule(true, true, true, Some(20.0), false), Rule::Free);
         assert_eq!(rule(true, true, true, None, false), Rule::Free, "nobody else is here");
         assert_eq!(rule(true, true, true, Some(300.0), true), Rule::Free, "a mission that is on is never held");
+        assert_eq!(rule(false, true, true, Some(300.0), false), Rule::Free, "the host switched it off");
+    }
+
+    #[test]
+    fn the_host_is_told_who_is_missing() {
+        assert_eq!(waits_for([("Gosheto", 10.0), ("Yani", 90.0)].into_iter()), "Yani");
+        assert_eq!(waits_for([("Gosheto", 70.0), ("Yani", 90.0)].into_iter()), "Gosheto and Yani");
     }
 
     #[test]
     fn the_friends_game_begins_none() {
         assert_eq!(rule(true, false, true, Some(5.0), false), Rule::Stop);
         assert_eq!(rule(true, false, true, Some(5.0), true), Rule::Free, "one they were in before they came goes on");
-        assert_eq!(rule(false, false, true, Some(5.0), false), Rule::Free, "switched off in F8");
+        assert_eq!(rule(false, false, true, Some(5.0), false), Rule::Stop, "whatever their own switch says");
         assert_eq!(rule(true, false, false, None, false), Rule::Free, "single player");
     }
 }

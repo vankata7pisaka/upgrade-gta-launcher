@@ -3,23 +3,24 @@
 //!
 //! - It is made, loaded, placed, started and let go of as the game's own code does it ([`sites`]), as one of the game's
 //!   own scenes, not a script's: there is no script here that would hear of it.
-//! - The people in it are the scene's own. The host's actors, who stand about here as copies of the mission's people, are
-//!   hidden meanwhile.
+//! - **The people in it.** Some come with the scene. The leads don't: the mission puts its own into it by name, and here
+//!   there is no mission. So the host says who they are ([`Part`]); here somebody just like them is made, dressed and put
+//!   into the same places. Until 0.12.0 nobody did that, and the friend watched a scene without its people.
+//!   All of them are kept from the sweep that clears our own world's people away near the host ([`Scenes::stage`]).
+//! - The host's actors, who stand about here as copies of the mission's people, are hidden meanwhile.
 //! - **A crash guard.** This is the one feature that asks much of the friend's game. Before a scene is made its name goes
 //!   into a file, and out again afterwards. Found there at the next start, the game went down with it, and that scene is
 //!   never played here again (`story-coop-skipped-scenes.txt`; delete the file to try again).
 //!
-//! **Skipping.** The host's own skip button works as ever, and the friend's scene ends with the host's. Either player can
-//! also vote (hold Enter, or A / Cross); when both have, the host's game skips the scene itself, if it allows that now.
+//! **Skipping** is the Story Host's alone: their own skip button works as ever, and the friends' scene ends with it.
 
 use super::sites::{self, call, SceneHandle, SceneOrder};
 use super::*;
 use crate::core::worldlog::{self, server_us};
 use crate::game::mem;
-use revived_proto::Scene;
+use revived_proto::{Part, Scene};
 use std::path::PathBuf;
 
-const N_IS_CONTROL_PRESSED: u64 = 0x6A8D_A5B5_0C5D_E432;
 const LOOK_EVERY: Duration = Duration::from_millis(150);
 /// The host says again how far it is.
 const AGAIN: Duration = Duration::from_secs(2);
@@ -30,9 +31,16 @@ const LOAD_FOR: Duration = Duration::from_secs(25);
 const OFF_S: f32 = 0.8;
 /// Without word from the host it isn't taken to have gone on for longer than this (they paused, or the link hangs).
 const UNHEARD_US: u64 = 5_000_000;
-const HOLD_TO_VOTE: Duration = Duration::from_millis(600);
 /// People this near to the scene are the host's actors.
 const STAGE_M: f32 = 45.0;
+/// A loaded scene waits this long for its people to be made and dressed, then it starts as it is.
+const PEOPLE_FOR: Duration = Duration::from_secs(5);
+/// Those we made are deleted this long after the scene let go of them.
+const GONE_IN: Duration = Duration::from_millis(700);
+/// More than any mission puts into one scene.
+const MAX_PARTS: usize = 16;
+/// The list of the scenes the game shows while it loads the world. Every game has its own.
+const LOADING_LIST: u32 = 0xff38_7e65;
 /// One of the game's own scenes ([`SceneOrder::kind`]).
 const GAMES_OWN: u32 = 10;
 
@@ -45,30 +53,46 @@ pub(super) struct Scenes {
     /// As the host: what was said last, when, and since when there is none.
     told: Option<Scene>,
     told_at: Option<Instant>,
+    /// Whom of that scene the others know (names).
+    told_parts: BTreeSet<u32>,
     gone_since: Option<Instant>,
     /// As the friend: what the host plays, what plays here, the one tried last (each is tried once each time the host
     /// plays it), and those that took the game down.
     want: Option<Scene>,
+    /// Whom the mission put into it. (May come before the scene is told, and stays after its end.)
+    parts: Vec<Part>,
     playing: Option<Playing>,
     tried: u32,
     refused: BTreeSet<u32>,
     guard_read: bool,
     /// Who we hid, to be shown again.
     hidden: Vec<(usize, u32)>,
-    /// The scene each side wants to skip, and since when our button is held.
-    my_vote: u32,
-    their_vote: u32,
-    /// As the host: when the game was last asked to skip it.
-    skipped_at: Option<Instant>,
-    held_since: Option<Instant>,
+    /// People of a scene that is over, and since when.
+    gone: Vec<(Actor, Option<Instant>)>,
+    /// Everybody and every car in the scene that plays here.
+    pub(super) stage: Vec<usize>,
+}
+
+/// Somebody the mission put into the scene, as made here.
+struct Member {
+    name: u32,
+    actor: Actor,
+    /// The outfit they were dressed from: asked for, and there (or not to be had).
+    whole: Option<([u32; 3], bool)>,
+    since: Instant,
+    /// In the scene.
+    set: bool,
 }
 
 struct Playing {
     handle: SceneHandle,
     name: u32,
     since: Instant,
+    /// Loaded since.
+    ready: Option<Instant>,
     started: bool,
     looked: Instant,
+    cast: Vec<Member>,
 }
 
 /// Where in the scene the host is now.
@@ -100,17 +124,104 @@ fn guard_file(name: &str) -> Option<PathBuf> {
 #[repr(C, align(16))]
 struct Aligned<T>(T);
 
+/// The scene with this id, if there is one.
+///
+/// # Safety
+/// As [`describe`].
+unsafe fn scene_at(id: u32) -> Option<usize> {
+    let mut ptr = 0usize;
+    call!(sites::SCENE_FIND, fn(*mut usize, u32, u8), &mut ptr, id, 1);
+    mem::ptr_ok(ptr).then_some(ptr)
+}
+
+/// A person or a car of a scene.
+struct Entry {
+    name: u32,
+    ent: usize,
+    person: bool,
+    /// The mission put it there.
+    given: bool,
+}
+
+/// What an entry of a scene is ([`sites::PERSON`]...); 0 when it doesn't say. (Read, not called.)
+///
+/// # Safety
+/// `e`: an entry of a live scene.
+unsafe fn kind_of(e: usize) -> u32 {
+    let image = viper_rt::link::game_addr(0)..viper_rt::link::game_addr(0x0b00_0000);
+    let class = mem::read::<usize>(e);
+    if !image.contains(&class) || !mem::ptr_ok(class) {
+        return 0;
+    }
+    let says = mem::read::<usize>(class + sites::ENTRY_KIND);
+    if !image.contains(&says) || mem::read::<u8>(says) != 0xb8 {
+        return 0;
+    }
+    u32::from_le_bytes([1, 2, 3, 4].map(|i| mem::read::<u8>(says + i)))
+}
+
+/// The people and cars in the scene now.
+///
+/// # Safety
+/// `scene` from [`scene_at`] this tick; on the thread that runs the game's logic.
+unsafe fn entries(scene: usize) -> Vec<Entry> {
+    let groups = mem::read::<u32>(scene + sites::SCENE_GROUPS) as usize;
+    let table = mem::read::<usize>(scene + sites::SCENE_ENTRIES);
+    if groups == 0 || groups > 256 || !mem::ptr_ok(table) {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for g in 0..groups {
+        let group = table + g * sites::GROUP_SIZE;
+        for i in (0..16).filter(|i| mem::read::<u8>(group + i) < 0x80) {
+            let slot = group + 16 + 16 * i;
+            let e = mem::read::<usize>(slot + 8);
+            if !mem::ptr_ok(e) {
+                continue;
+            }
+            let pool = match kind_of(e) {
+                sites::PERSON => engine::Pool::Peds,
+                sites::CAR => engine::Pool::Vehicles,
+                _ => continue,
+            };
+            let ent = call!(sites::ENTITY_OF, fn(u32) -> usize, mem::read::<u32>(e + sites::ENTRY_WHO));
+            if ent != 0 && pool.slot_of(ent).is_some() {
+                let given = mem::read::<u32>(e + sites::ENTRY_GIVEN) == 2;
+                found.push(Entry { name: mem::read::<u32>(slot), ent, person: matches!(pool, engine::Pool::Peds), given });
+            }
+        }
+    }
+    found
+}
+
+/// For the test command `cast`: who is in every cutscene loaded.
+pub(in crate::game) fn cast_lines() -> Vec<String> {
+    let mut out = Vec::new();
+    if !sites::SCENE_OK.load(Relaxed) {
+        return out;
+    }
+    // SAFETY: checked sites, on the game's logic thread.
+    unsafe {
+        let current = call!(sites::SCENE_CURRENT, fn() -> u32,);
+        for s in engine::anim_scenes().iter().filter(|s| s.def_flags & 0x44 != 0 || s.id == current) {
+            out.push(format!("cast: scene {:08x} id={} current={current} state={} time={:.1}/{:.1}", s.name_hash, s.id, s.state, s.time, s.duration));
+            for e in scene_at(s.id).map(|x| entries(x)).unwrap_or_default() {
+                let at = engine::position(e.ent);
+                let what = if e.person { "person" } else { "car" };
+                out.push(format!("cast:   {:08x} {what} {:08x} given={} at=({:.1},{:.1},{:.1})", e.name, engine::model_of(e.ent) as u32, e.given, at.x, at.y, at.z));
+            }
+        }
+    }
+    out
+}
+
 /// What the game says of the scene `id`; `None` when it has no such scene.
 ///
 /// # Safety
 /// [`sites::SCENE_OK`], on the thread that runs the game's logic.
 unsafe fn describe(id: u32) -> Option<Scene> {
     let h = handle(id);
-    let mut ptr = 0usize;
-    call!(sites::SCENE_FIND, fn(*mut usize, u32, u8), &mut ptr, id, 1);
-    if !mem::ptr_ok(ptr) {
-        return None;
-    }
+    let ptr = scene_at(id)?;
     let name = mem::read::<u32>(ptr + sites::SCENE_NAME);
     let mut place = Aligned([0f32; 12]);
     call!(sites::SCENE_GET_ORIGIN, fn(*const SceneHandle, *mut [f32; 12]), &h, &mut place.0);
@@ -126,43 +237,48 @@ unsafe fn describe(id: u32) -> Option<Scene> {
         rot: [place.0[0], place.0[1], place.0[2], place.0[3]],
         at: [at[0] as f32, at[1] as f32, at[2] as f32],
         can_skip: call!(sites::SCENE_CAN_SKIP, fn(*const SceneHandle) -> u8, &h) != 0,
+        people: 0,
     };
-    (name != 0 && Story::Scene(s).is_sane()).then_some(s)
+    (name != 0 && s.list != LOADING_LIST && Story::Scene(s).is_sane()).then_some(s)
 }
 
 fn handle(id: u32) -> SceneHandle {
     SceneHandle { class: viper_rt::link::game_addr(sites::SCENE_HANDLE_CLASS as u32), id, ..Default::default() }
 }
 
-/// The host's scene is another one, or another can-skip: told at once. The rest goes with the regular word.
+/// The host's scene is another one, has more people, or another can-skip: told at once. The rest goes with the regular word.
 fn is_news(told: Option<&Scene>, now: Option<&Scene>) -> bool {
-    told.map(|s| (s.name, s.can_skip)) != now.map(|s| (s.name, s.can_skip))
+    let what = |s: &Scene| (s.name, s.can_skip, s.people);
+    told.map(what) != now.map(what)
 }
 
-/// Both votes stay: the game can refuse to skip at a moment, and a friend whose vote was forgotten with the try could
-/// not vote again.
-const SKIP_AGAIN: Duration = Duration::from_secs(1);
+/// The word about somebody in a scene: in place of an older one, and the last scene's people go.
+fn part_heard(parts: &mut Vec<Part>, p: Part) {
+    parts.retain(|q| q.scene == p.scene && q.name != p.name);
+    if parts.len() < MAX_PARTS {
+        parts.push(p);
+    }
+}
 
 impl Scenes {
+    /// A scene plays here, ours or the host's.
+    pub(super) fn plays(&self) -> bool {
+        self.told.is_some() || self.playing.as_ref().is_some_and(|p| p.started)
+    }
+
     pub(super) fn untold(&mut self) {
         (self.told, self.told_at) = (None, None);
+        self.told_parts.clear();
+    }
+
+    pub(super) fn theirs_too(&mut self, p: Part) {
+        part_heard(&mut self.parts, p);
     }
 
     pub(super) fn theirs(&mut self, s: Scene) {
         self.want = (s.name != 0).then_some(s);
         if self.want.is_none() {
-            (self.my_vote, self.their_vote, self.tried) = (0, 0, 0);
-        }
-    }
-
-    pub(super) fn their_vote(&mut self, name: u32, who: &str, hosting: bool) {
-        let on = if hosting { self.told.map(|s| s.name) } else { self.want.map(|s| s.name) };
-        if on != Some(name) || self.their_vote == name {
-            return;
-        }
-        self.their_vote = name;
-        if self.my_vote != name {
-            announce(std::iter::once(format!("{who} wants to skip. Hold Enter (or A / Cross) to agree")));
+            self.tried = 0;
         }
     }
 
@@ -196,6 +312,8 @@ impl Scenes {
             }
             call!(sites::SCENE_LET_GO, fn(*mut SceneHandle), &mut p.handle);
         }
+        self.gone.extend(p.cast.drain(..).map(|m| (m.actor, None)));
+        self.stage.clear();
         if let Some(f) = guard_file(PLAYING_FILE) {
             let _ = std::fs::remove_file(f);
         }
@@ -226,34 +344,31 @@ impl Scenes {
             let _ = std::fs::remove_file(guard);
             return;
         }
-        self.playing = Some(Playing { handle: h, name: s.name, since: Instant::now(), started: false, looked: Instant::now() });
+        let now = Instant::now();
+        self.playing = Some(Playing { handle: h, name: s.name, since: now, ready: None, started: false, looked: now, cast: Vec::new() });
     }
 
-    /// The scene here goes along with the host's.
-    fn go_along(&mut self, s: &Scene) {
-        let Some(p) = &mut self.playing else { return };
+    /// The scene here goes along with the host's. `true`: loaded, and its people are there (or late): it can begin.
+    fn go_along(&mut self, s: &Scene) -> bool {
+        let Some(p) = &mut self.playing else { return false };
         // SAFETY: our own handle, as in `end`.
         unsafe {
             let want = host_at_s(s, server_us());
             if !p.started {
                 if call!(sites::SCENE_IS_LOADED, fn(*const SceneHandle) -> u8, &p.handle) != 0 {
-                    let place = Aligned(matrix(s.rot, s.at));
-                    call!(sites::SCENE_SET_ORIGIN, fn(*const SceneHandle, *const [f32; 16]), &p.handle, &place.0);
-                    call!(sites::SCENE_START, fn(*const SceneHandle), &p.handle);
-                    (p.started, p.looked) = (true, Instant::now());
-                    let took = p.since.elapsed().as_millis();
-                    worldlog::event("cutscene", &format!("{:08x} starts here after {took} ms, host at {want:.1} s", s.name));
+                    let there = p.cast.iter().filter(|m| m.actor.dressed).count();
+                    return there >= usize::from(s.people) || p.ready.get_or_insert_with(Instant::now).elapsed() > PEOPLE_FOR;
                 } else if p.since.elapsed() > LOAD_FOR {
                     self.end("took too long to load");
                 }
-                return;
+                return false;
             }
             if call!(sites::SCENE_IS_FINISHED, fn(*const SceneHandle, u8) -> u8, &p.handle, 1) != 0 {
                 self.end("finished");
-                return;
+                return false;
             }
             if p.looked.elapsed() < Duration::from_millis(500) {
-                return;
+                return false;
             }
             p.looked = Instant::now();
             let is = call!(sites::SCENE_TIME, fn(*const SceneHandle) -> f32, &p.handle);
@@ -261,11 +376,55 @@ impl Scenes {
                 call!(sites::SCENE_SEEK, fn(*const SceneHandle, f32, u8), &p.handle, want, 0);
             }
         }
+        false
+    }
+
+    /// Puts those who aren't in the scene yet into their places.
+    fn take_places(&mut self) {
+        let Some(p) = &mut self.playing else { return };
+        for m in p.cast.iter_mut().filter(|m| !m.set && m.actor.live()) {
+            m.set = true;
+            // SAFETY: our own scene and a live ped, handed over as the script command does it.
+            unsafe { call!(sites::SCENE_SET_PERSON, fn(*const SceneHandle, u32, usize, u8, usize) -> u32, &p.handle, m.name, m.actor.ptr, 0, 0) };
+        }
+    }
+
+    /// The curtain goes up.
+    fn start(&mut self, s: &Scene) {
+        let Some(p) = &mut self.playing else { return };
+        let want = host_at_s(s, server_us());
+        // SAFETY: our own handle, as in `end`.
+        unsafe {
+            let place = Aligned(matrix(s.rot, s.at));
+            call!(sites::SCENE_SET_ORIGIN, fn(*const SceneHandle, *const [f32; 16]), &p.handle, &place.0);
+        }
+        self.take_places();
+        let Some(p) = &mut self.playing else { return };
+        // SAFETY: as above.
+        unsafe { call!(sites::SCENE_START, fn(*const SceneHandle), &p.handle) };
+        (p.started, p.looked) = (true, Instant::now());
+        let (took, people) = (p.since.elapsed().as_millis(), p.cast.iter().filter(|m| m.actor.dressed).count());
+        worldlog::event("cutscene", &format!("{:08x} starts here after {took} ms, host at {want:.1} s, {people} of {} people", s.name, s.people));
+    }
+
+    /// Who is in the scene that plays here now: those we made, and those that came with it.
+    fn look_at_stage(&mut self) {
+        let Some(p) = &self.playing else { return };
+        let mut on: Vec<usize> = p.cast.iter().map(|m| m.actor.ptr).collect();
+        // SAFETY: our own scene's id, on the game's logic thread.
+        unsafe {
+            if let Some(scene) = scene_at(p.handle.id) {
+                on.extend(entries(scene).iter().map(|e| e.ent));
+            }
+        }
+        on.sort_unstable();
+        on.dedup();
+        self.stage = on;
     }
 }
 
 impl World {
-    pub(super) fn scene_tick(&mut self, local: usize, hosting: bool, with_host: bool, others: bool) {
+    pub(super) fn scene_tick(&mut self, local: usize, hosting: bool, with_host: bool) {
         if !sites::SCENE_OK.load(Relaxed) || !due(&mut self.together.scene.last, LOOK_EVERY) {
             return;
         }
@@ -276,22 +435,47 @@ impl World {
         } else {
             let t = &mut self.together.scene;
             (t.told, t.told_at, t.gone_since) = (None, None, None);
+            t.told_parts.clear();
             self.scene_show(local, with_host);
         }
+        self.scene_clear_up();
         self.scene_hide(local);
-        self.scene_vote(hosting, others);
     }
 
     /// The Story Host's side.
     fn scene_tell(&mut self) {
         // SAFETY: checked sites, on the game's logic thread.
-        let now = unsafe {
+        let (mut now, given) = unsafe {
             match call!(sites::SCENE_CURRENT, fn() -> u32,) {
-                0 => None,
-                id => describe(id),
+                0 => (None, Vec::new()),
+                id => {
+                    let mut given = scene_at(id).map(|s| entries(s)).unwrap_or_default();
+                    given.retain(|e| e.given);
+                    (describe(id), given)
+                }
             }
         };
         let t = &mut self.together.scene;
+        if let Some(s) = &mut now {
+            s.people = given.iter().filter(|e| e.person).count().min(MAX_PARTS) as u8;
+            if t.told.map(|t| t.name) != Some(s.name) {
+                t.told_parts.clear();
+            }
+            // Before the scene itself, so that they can be made while it loads.
+            for e in given.iter().filter(|e| t.told_parts.insert(e.name)) {
+                // SAFETY: a live ped or car of its pool, read this tick.
+                let model = unsafe { engine::model_of(e.ent) } as u32;
+                if !e.person {
+                    // (Not shown to the others so far: written down to learn which scenes need it.)
+                    worldlog::event("cutscene", &format!("{:08x} has the car {model:08x} as {:08x}", s.name, e.name));
+                    continue;
+                }
+                // SAFETY: as above.
+                let items = unsafe { read_outfit(e.ent) }.unwrap_or_default();
+                worldlog::event("cutscene", &format!("{:08x} has {model:08x} as {:08x}, {} items", s.name, e.name, items.len()));
+                crate::game::story_out(Story::Part(Part { scene: s.name, name: e.name, model, items }));
+            }
+        }
         if now.is_none() && t.told.is_some() && t.gone_since.get_or_insert_with(Instant::now).elapsed() < GONE_AFTER {
             return;
         }
@@ -303,8 +487,7 @@ impl World {
             return;
         }
         if t.told.map(|s| s.name) != now.map(|s| s.name) {
-            (t.my_vote, t.their_vote) = (0, 0);
-            worldlog::event("cutscene", &format!("host plays {:08x}", now.map_or(0, |s| s.name)));
+            worldlog::event("cutscene", &format!("host plays {:08x} {now:?}", now.map_or(0, |s| s.name)));
         }
         (t.told, t.told_at) = (now, Some(Instant::now()));
         crate::game::story_out(Story::Scene(now.unwrap_or_default()));
@@ -323,11 +506,20 @@ impl World {
             t.end("the host plays another");
         }
         if t.playing.is_some() {
-            if on {
-                t.go_along(&s);
-            } else {
+            if !on {
                 t.end("switched off");
+                return;
             }
+            self.scene_people(&s);
+            let t = &mut self.together.scene;
+            if t.go_along(&s) {
+                let made: Vec<usize> = t.playing.iter().flat_map(|p| &p.cast).filter(|m| m.actor.live()).map(|m| m.actor.ptr).collect();
+                for ped in made {
+                    self.show_entity(ped, true);
+                }
+                self.together.scene.start(&s);
+            }
+            self.together.scene.look_at_stage();
             return;
         }
         // Not over a cutscene, a loading screen or a menu of our own, and not for somebody across the city.
@@ -335,6 +527,78 @@ impl World {
         if on && t.guard_read && with_host && !busy && t.tried != s.name && !t.refused.contains(&s.name) {
             t.begin(&s);
         }
+    }
+
+    /// Makes and dresses those the mission put into the host's scene.
+    fn scene_people(&mut self, s: &Scene) {
+        let Some(mut p) = self.together.scene.playing.take() else { return };
+        let at = Vec3::new(s.at[0], s.at[1], s.at[2]);
+        let missing: Vec<Part> =
+            self.together.scene.parts.iter().filter(|q| q.scene == s.name && !p.cast.iter().any(|m| m.name == q.name)).cloned().collect();
+        for part in missing {
+            let Some(hash) = self.models.resolve(part.model) else { continue };
+            let Some(id) = self.models.want(hash) else { continue };
+            let ptr = engine::create_ped(id, at, 0.0);
+            let Some(generation) = engine::Pool::Peds.slot_of(ptr).filter(|_| ptr != engine::local_ped()) else { continue };
+            let mut actor = Actor::made(ptr, generation, at);
+            // As for the copies of the host's people: an outfit of the game's own is put on whole, a list piece by piece.
+            let whole = outfit_unpack(&part.items).2.into_iter().find(|r| r[2] & 0xf == 4);
+            // SAFETY: the game's own call, as its script outfit request makes it.
+            let whole = whole.filter(|r| unsafe { preset_stream(*r) }).map(|r| (r, false));
+            if whole.is_none() {
+                actor.stream_items(&part.items);
+            }
+            // Unseen and out of the way until the curtain goes up.
+            self.show_entity(ptr, p.started);
+            self.together.scene.stage.push(ptr);
+            p.cast.push(Member { name: part.name, actor, whole, since: Instant::now(), set: false });
+        }
+        for m in p.cast.iter_mut().filter(|m| m.actor.live()) {
+            match &mut m.whole {
+                Some((r, done @ false)) => {
+                    let (lo, hi) = (r[0] as u64 | (r[1] as u64) << 32, r[2] as u64);
+                    // SAFETY: a live ped of ours; both commands as `Actor::dress` uses them.
+                    unsafe {
+                        if cmd::call(&g::OUTFIT_REQUEST_IS_LOADED, Args::new().u64(lo).u64(hi), 1).bool() {
+                            let ped = Handle(engine::script_handle(m.actor.ptr));
+                            m.actor.dressed = cmd::call(&g::PED_APPLY_OUTFIT_REQUEST, Args::new().handle(ped).u64(lo).u64(hi).bool(false), 1).bool();
+                            *done = true;
+                        } else if m.since.elapsed() > Duration::from_secs(15) {
+                            *done = true;
+                        }
+                    }
+                }
+                Some(_) => {}
+                None => m.actor.dress(),
+            }
+        }
+        let late = p.started && p.cast.iter().any(|m| !m.set);
+        self.together.scene.playing = Some(p);
+        if late {
+            self.together.scene.take_places();
+        }
+    }
+
+    /// Those of a scene that is over: out of sight at once, and gone when the scene surely has let go of them.
+    fn scene_clear_up(&mut self) {
+        let mut gone = std::mem::take(&mut self.together.scene.gone);
+        gone.retain_mut(|(a, since)| {
+            if a.live() {
+                match since {
+                    None => {
+                        self.show_entity(a.ptr, false);
+                        *since = Some(Instant::now());
+                        return true;
+                    }
+                    Some(t) if t.elapsed() < GONE_IN => return true,
+                    // SAFETY: a live ped that we made.
+                    Some(_) => unsafe { engine::delete_ped(a.ptr) },
+                }
+            }
+            a.release_outfit();
+            false
+        });
+        self.together.scene.gone = gone;
     }
 
     /// While a scene plays here, the host's actors and the players' bodies are off the stage.
@@ -370,48 +634,6 @@ impl World {
             self.together.scene.hidden.push((ped, slot));
         }
     }
-
-    fn scene_vote(&mut self, hosting: bool, others: bool) {
-        let t = &self.together.scene;
-        let on = if hosting { t.told } else { t.want.filter(|_| t.playing.as_ref().is_some_and(|p| p.started)) };
-        let Some(s) = on.filter(|_| others) else {
-            self.together.scene.held_since = None;
-            return;
-        };
-        let held = self.vote_button();
-        let t = &mut self.together.scene;
-        if !held {
-            t.held_since = None;
-        } else if t.my_vote != s.name && t.held_since.get_or_insert_with(Instant::now).elapsed() >= HOLD_TO_VOTE {
-            t.my_vote = s.name;
-            crate::game::story_out(Story::SkipVote { name: s.name });
-            if t.their_vote != s.name {
-                announce(std::iter::once("You voted to skip. Waiting for your partner...".into()));
-            }
-        }
-        if hosting && t.my_vote == s.name && t.their_vote == s.name && s.can_skip && due(&mut t.skipped_at, SKIP_AGAIN) {
-            // SAFETY: the scene on the screen; the game looks itself whether it may be skipped now.
-            unsafe {
-                let id = call!(sites::SCENE_CURRENT, fn() -> u32,);
-                if id != 0 && describe(id).is_some_and(|now| now.name == s.name) {
-                    call!(sites::SCENE_SKIP, fn(*const SceneHandle), &handle(id));
-                    worldlog::event("cutscene", &format!("{:08x} skipped: both voted", s.name));
-                }
-            }
-        }
-    }
-
-    /// Enter, or the button a controller runs and says yes with.
-    fn vote_button(&mut self) -> bool {
-        if crate::game::menu::key(0x0D) {
-            return true;
-        }
-        static ACTIONS: OnceLock<[u32; 2]> = OnceLock::new();
-        let actions = ACTIONS.get_or_init(|| ["INPUT_SPRINT", "INPUT_FRONTEND_ACCEPT"].map(viper_rt::hash::joaat));
-        let Some(n) = self.native(N_IS_CONTROL_PRESSED) else { return false };
-        // SAFETY: (i32 pad, u32 action) -> bool; an action the game doesn't know is not pressed.
-        actions.iter().any(|a| unsafe { cmd::invoke(n, Args::new().i32(0).u32(*a), 1) }.bool())
-    }
 }
 
 #[cfg(test)]
@@ -445,7 +667,22 @@ mod tests {
         assert!(is_news(Some(&a), None));
         assert!(is_news(Some(&a), Some(&Scene { can_skip: true, ..a })));
         assert!(!is_news(Some(&a), Some(&Scene { pos_ms: 900, ..a })));
+        assert!(is_news(Some(&a), Some(&Scene { people: 2, ..a })), "somebody came into it");
         assert!(!is_news(None, None));
+    }
+
+    #[test]
+    fn only_the_people_of_the_newest_scene_are_kept() {
+        let part = |scene, name, model| Part { scene, name, model, items: Vec::new() };
+        let mut parts = Vec::new();
+        for p in [part(1, 7, 70), part(2, 8, 80), part(2, 9, 90), part(2, 8, 81)] {
+            part_heard(&mut parts, p);
+        }
+        assert_eq!(parts, [part(2, 9, 90), part(2, 8, 81)]);
+        for n in 100..200 {
+            part_heard(&mut parts, part(2, n, 1));
+        }
+        assert_eq!(parts.len(), MAX_PARTS);
     }
 
     #[test]

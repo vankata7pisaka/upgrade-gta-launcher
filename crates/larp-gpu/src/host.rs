@@ -10192,6 +10192,36 @@ impl Host {
         Ok(())
     }
 
+    /// Runs a closed list of the frame generator's on the queue the swap chain is on ([`crate::showqueue`]), behind `made`
+    /// (a fence of the graphics queue and its value), and signals `fence` behind it.
+    pub(crate) fn run_shown(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        made: (&ID3D12Fence, u64),
+        fence: &ID3D12Fence,
+        value: u64,
+    ) -> windows::core::Result<()> {
+        let Some(queue) = crate::showqueue::queue() else { return self.run_own(list, fence, value) };
+        // SAFETY: a closed list, our queue and the caller's fences.
+        unsafe {
+            if made.0.GetCompletedValue() < made.1 {
+                queue.Wait(made.0, made.1)?;
+            }
+            crate::residency::execute(queue, &[Some(list.cast()?)]);
+            queue.Signal(fence, value)
+        }
+    }
+
+    /// The graphics queue goes on once `fence`, signalled by the show queue, is at `value`.
+    pub(crate) fn wait_shown(&self, fence: &ID3D12Fence, value: u64) {
+        // SAFETY: our queue and the caller's fence, whose signal was sent already.
+        unsafe {
+            if fence.GetCompletedValue() < value {
+                let _ = self.queues[crate::queues::GRAPHICS].Wait(fence, value);
+            }
+        }
+    }
+
     /// Sends `list`, a closed list of ours (the present's copy), as a
     /// flight ([`late`]): not waited for, settled with the
     /// others. The caller keeps the list and does not reset it before the
@@ -14944,6 +14974,7 @@ impl Host {
             // releases the old back buffers (`self.presenter` is locked).
             invalidate_target_views();
             crate::dlssfg::before_resize();
+            crate::showqueue::idle();
             crate::framewarp::before_resize();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
@@ -14997,9 +15028,10 @@ impl Host {
         // SAFETY: our swap chain, list and a live source texture.
         unsafe {
             let index = p.swap_chain.GetCurrentBackBufferIndex();
-            let Ok(back) = p.swap_chain.GetBuffer::<ID3D12Resource>(index) else {
+            let Ok(buffer) = p.swap_chain.GetBuffer::<ID3D12Resource>(index) else {
                 return None;
             };
+            let back = crate::showqueue::stand_in(&self.device, &buffer)?;
             // Sent ahead ([`late`]) unless the frame is to be
             // read back at once (a saved or listed frame): then a list of
             // its own, one whose last flight has finished or a new one.
@@ -15115,6 +15147,7 @@ impl Host {
             }
             crate::cardzones::layer_close(list);
             copy.close();
+            crate::showqueue::before_copy(&self.queues[crate::queues::GRAPHICS]);
             let flown = match slot {
                 Some(i) => {
                     let flown = self.execute_own(copy);
@@ -15146,6 +15179,7 @@ impl Host {
                 }
                 let (sync_interval, flags) = present_params();
                 let present_t0 = std::time::Instant::now();
+                crate::showqueue::before_present(&self.device, &self.queues[crate::queues::GRAPHICS], &back, &buffer);
                 presented(p.swap_chain.Present(sync_interval, flags));
                 note_hitch_us(HITCH_PRESENT, present_t0.elapsed().as_micros() as u64);
                 if xefg {
@@ -15244,8 +15278,9 @@ impl Host {
             {
                 intel
             } else {
+                let queue = crate::showqueue::for_swap_chain(self).unwrap_or(&self.queues[crate::queues::GRAPHICS]);
                 let swap_chain = factory
-                    .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
+                    .CreateSwapChainForHwnd(queue, hwnd, &desc, None, None)?
                     .cast::<IDXGISwapChain3>()?;
                 match crate::fsrfg::wrap(swap_chain, &self.queues[crate::queues::GRAPHICS]) {
                     Ok(amd) => amd,
@@ -15256,6 +15291,7 @@ impl Host {
                 }
             };
             crate::hdr::apply_swap_chain(&swap_chain, format);
+            crate::fsrfg::trace_shown(&swap_chain);
             // DXGI's own Alt+Enter puts the swap chain into its full-screen
             // state, where a flip-model swap chain presents nothing until
             // its buffers are made again for the screen; ours follow the

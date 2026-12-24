@@ -99,7 +99,7 @@ Press **`F8`** in-game and select **`Story Co-op`**:
 | **Lock mission markers while roaming** | Toggle (`on`) | Prevents accidental story mission triggers while roaming far from the host during a mission. |
 | **Swap Jason / Lucia** | `/swap` | Swaps protagonist roles on the fly. Story Host only, outside missions. |
 | **Sync Shared Save Now** | — | Forces an immediate save upload (Story Host) or download (Partner). |
-| **Watch the host's cutscenes** | Toggle (`on`) | Plays the host's mission cutscenes on the partner's screen when within `220 m` (hold **Enter** / **A** to vote-skip). |
+| **Watch the host's cutscenes** | Toggle (`on`) | Plays the host's mission cutscenes on the partner's screen when within `220 m`, with the people in them. Only the Story Host can skip one. |
 | **Auto-reunite after cutscenes** | Toggle (`on`) | Moves the partner to the host if a cutscene teleports them away (skipped when roaming far away). |
 
 ---

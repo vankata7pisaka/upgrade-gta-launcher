@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.11.0"          # Upgrade GT(a): missions together, the mission's weapons for both, less delay (based on ReVIved 0.0.91)
+version = "0.12.0"          # Upgrade GT(a): missions together, the mission's weapons for both, less delay (based on ReVIved 0.0.91)
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false

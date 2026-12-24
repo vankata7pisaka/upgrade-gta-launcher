@@ -16,7 +16,7 @@ pub use auth::{hex32, parse_hex32, password_hash, sha256};
 pub use codec::{Error, Reader, Result, Writer};
 pub use packet::*;
 pub use state::{flags, MoveMode, PlayerState, VehicleState};
-pub use story::{CarHit, Door, Mark, Radio, Scene, Story, MAX_MARKS, MAX_OBJECTIVE, MAX_SONG, MAX_SOURCE};
+pub use story::{Board, CarHit, Door, Mark, Part, Radio, Scene, Story, MAX_MARKS, MAX_OBJECTIVE, MAX_SONG, MAX_SOURCE};
 
 /// Whether a ZIP entry name (with `/` between its parts) stays inside the folder it is unpacked into. A save comes from
 /// the other player's PC. Refused: `..`, a drive, and an empty or `.` part, as `a//x` leaves `/x`, which `Path::join`
