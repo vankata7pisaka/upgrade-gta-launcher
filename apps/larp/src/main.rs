@@ -7,6 +7,7 @@ mod agility;
 mod census;
 mod copyback;
 mod heap_events;
+mod hidask;
 mod hooks;
 mod inspect;
 mod mips;

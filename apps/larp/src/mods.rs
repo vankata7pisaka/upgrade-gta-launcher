@@ -303,6 +303,7 @@ pub fn load_mods() {
                 .collect()
         })
         .collect();
+    let folders_hold_mods = folders.iter().any(|f| !f.is_empty());
     load_folders(folders, load_library, |event| match event {
         ModEvent::Loaded(dll) => {
             let name = file_stem(&dll);
@@ -321,6 +322,9 @@ pub fn load_mods() {
             eprintln!("Mod {name}: left to {host_file}, which loads the .asi files beside it.");
         }
     });
+    if folders_hold_mods {
+        crate::hidask::start(mod_dirs());
+    }
     if let Some(raw) = std::env::var_os("LARP_SCRIPT_HOOKS").filter(|v| !v.is_empty()) {
         for hook in parse_script_hooks(&raw) {
             if !hook.is_file() {

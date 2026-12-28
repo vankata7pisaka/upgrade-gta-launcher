@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.5 — Upgrade GT(a) Launcher: no more standstill every 3 seconds with GrandTheftMenu
+
+- **Fix: with GrandTheftMenu the game stood still for about 60 ms every 3 seconds** on PCs with an input device that is slow to answer. The menu looks for gamepads by asking every USB and Bluetooth input device who it is, on a thread the game waits for, and the RGB controller of MSI boards ("MYSTIC LIGHT") takes that long to wake each time. A slow device is now asked once and its answer given again; quick ones are asked as before. For every mod in the `mods` folder; `LARP_MOD_HID_CACHE=0` turns it off.
+
 ## 1.5.4 — Upgrade GT(a) Launcher: online mode 0.12.0 for up to four players, even frame generation at low fps
 
 - **Online mode 0.12.0 (all players need it)**:
