@@ -12,12 +12,16 @@ pub mod blips;
 #[cfg(windows)]
 pub mod dedicated;
 #[cfg(windows)]
+pub mod fkeys;
+#[cfg(windows)]
 pub mod menu;
 pub mod damage;
 pub mod daytime;
 pub mod keys;
 pub mod loan;
 pub mod mem;
+#[cfg(windows)]
+pub mod own_tls;
 pub mod parked;
 pub mod pause;
 pub mod puppet;

@@ -3,9 +3,12 @@
 mod bindings;
 mod cache;
 mod config;
+mod continued;
 mod coop;
+mod engine;
 mod hardware;
 mod mods;
+mod pack;
 mod pcsetup;
 mod presets;
 mod process;
@@ -13,6 +16,7 @@ mod report;
 mod runtimes;
 mod settings;
 mod updater;
+mod web;
 
 use std::{
     fs,
@@ -140,6 +144,19 @@ fn check_path(key: String, path: PathBuf) -> Reply<()> {
 fn save_config(state: State<'_, Launcher>, config: Config) -> Reply<()> {
     let _lock = state.settings_io.lock().unwrap();
     reply(config.save(&state.base))
+}
+
+/// Upgrade GT(a): the new engine's page (`engine`): whether it runs here, its settings and their values.
+#[tauri::command]
+fn engine_page(state: State<'_, Launcher>, config: Config) -> Reply<engine::Page> {
+    let _lock = state.settings_io.lock().unwrap();
+    reply(engine::page(&runtime_root(&state, &config), &hardware::detect()))
+}
+
+#[tauri::command]
+fn save_engine(state: State<'_, Launcher>, config: Config, changes: Values) -> Reply<Values> {
+    let _lock = state.settings_io.lock().unwrap();
+    reply(engine::save(&runtime_root(&state, &config), &changes))
 }
 
 #[tauri::command]
@@ -596,6 +613,9 @@ fn main() {
             let window = &app.config().app.windows[0];
             tauri::WebviewWindowBuilder::from_config(app, window)?
                 .data_directory(webview_data)
+                // Drawn by the processor: on the graphics card the launcher kept 100 MB of its memory beside the game.
+                // (The first part is what the library gives when nothing is asked.)
+                .additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu")
                 .build()?;
             Ok(())
         })
@@ -610,6 +630,8 @@ fn main() {
             hardware_info,
             check_path,
             save_config,
+            engine_page,
+            save_engine,
             load_settings,
             save_settings,
             load_bindings,

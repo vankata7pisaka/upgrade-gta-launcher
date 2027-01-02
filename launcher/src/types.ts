@@ -32,6 +32,7 @@ export interface Paths {
 }
 
 export interface LaunchOptions {
+  engine: string
   console: string
   resolution: string
   skipIntro: boolean
@@ -120,6 +121,7 @@ export interface CoopConfig {
   host: string
   character: 'jason' | 'lucia'
   sameCharacter: boolean
+  alone: boolean
 }
 
 export interface Config {
@@ -168,6 +170,27 @@ export interface Bootstrap {
   hardware: Hardware
   presets: TierSpec[]
   notice: string | null
+}
+
+/** Upgrade GT(a): what Play can start (`engine.rs`). */
+export type EngineId = 'amd' | 'continued' | 'classic'
+
+/** One setting of the AMD engine, and the values it can have. */
+export interface EngineSetting {
+  key: string
+  label: string
+  description: string
+  choices: { value: string; label: string }[]
+}
+
+export interface EnginePage {
+  /** The engines this card can run, the best first. */
+  engines: EngineId[]
+  /** Those of them Play has to fetch first. */
+  missing: EngineId[]
+  /** The AMD engine's. */
+  settings: EngineSetting[]
+  values: Values
 }
 
 export interface UpdateInfo {

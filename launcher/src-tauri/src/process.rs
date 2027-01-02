@@ -14,6 +14,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{
     config::{self, Config, GAME_EXE},
+    engine::Engine,
+    hardware::Hardware,
     settings::{self, DEFAULT, SETTINGS, Values},
 };
 
@@ -56,6 +58,8 @@ pub struct Line {
 struct Active {
     kind: Option<Kind>,
     child: Option<Child>,
+    /// The new engine and the game it starts.
+    group: Option<crate::engine::Group>,
     cancelled: bool,
 }
 
@@ -415,6 +419,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             child.env_remove(key);
         }
     }
+    // Upgrade GT(a): the same command serves Vodka Continued. What was measured with the Classic engine only is left
+    // out for it: it decides those things itself.
+    let continued = crate::continued::is(&paths.larp_exe);
     let diag = config.launch.diagnostic_mode;
     child
         .env("LARP_LOG", if diag { "info,larp=debug" } else { "info" })
@@ -546,7 +553,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
 
     let launch = &config.launch;
     let saved_settings = crate::settings::load(&paths.data_dir).unwrap_or_default();
-    let native = native_1080(launch, &saved_settings);
+    let native = native_1080(launch, &saved_settings).filter(|_| !continued);
     if let Some(upscaler) = native {
         child.env("LARP_UPSCALER", upscaler).env("LARP_NATIVE_RENDER", "1");
         if upscaler == "off" {
@@ -627,23 +634,21 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     child
         .env("LARP_RT", "hardware")
         .env(
-            "LARP_SUBRENDER_WORKERS",
-            launch.subrender_workers.to_string(),
-        )
-        .env(
-            "LARP_LAZY_PIPELINES",
-            if launch.lazy_pipelines { "1" } else { "0" },
-        )
-        .env(
             "LARP_PERF_OVERLAY",
             match (launch.perf_overlay, launch.perf_overlay_style.as_str()) {
                 (false, _) => "0",
-                (true, "compact") => "mini",
                 (true, "full") => "1",
+                (true, "compact") => "mini",
+                (true, _) if continued => "mini",
                 (true, _) => "top",
             },
         )
         .env("LARP_ULTRAWIDE", if launch.ultrawide { "1" } else { "0" });
+    if !continued {
+        child
+            .env("LARP_SUBRENDER_WORKERS", launch.subrender_workers.to_string())
+            .env("LARP_LAZY_PIPELINES", if launch.lazy_pipelines { "1" } else { "0" });
+    }
     // Upgrade GT(a): on a card under 10 GB keep only the pipelines a frame
     // has drawn before (measured on an RX 6650 XT: about 120 MB of the
     // card's memory and 1 GB of RAM back, the same frame rate). A custom
@@ -651,7 +656,8 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     let hw = crate::hardware::detect();
     // Keep the new memory policy local to the tested profiles and adapter.
     // The core still checks heap tier and tiled resource support.
-    let tested_card = hw.vendor_id == Some(0x1002)
+    let tested_card = !continued
+        && hw.vendor_id == Some(0x1002)
         && hw.gpu.as_deref().is_some_and(|name| name.contains("6650 XT"));
     let recover = tested_card && guard_fsr_quality(launch, &saved_settings);
     if tested_card && tested_1080(launch, &saved_settings) {
@@ -661,7 +667,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             .env("LARP_TEX_BLOCK_MB", if recover { "16" } else { "32" })
             .env("LARP_RESIDENCY_ORDER", "1");
     }
-    if hw.vram_bytes.is_some_and(|b| (b as u64) < (10u64 << 30)) {
+    if !continued && hw.vram_bytes.is_some_and(|b| (b as u64) < (10u64 << 30)) {
         child.env("LARP_PRELOAD_NO_DEPTH", "drawn");
     }
     if recover {
@@ -729,6 +735,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             child.env("LARP_SCRIPT_HOOKS", joined);
         }
     }
+    if continued {
+        crate::continued::environment(&mut child, config, root);
+    }
 
     child
         .arg("run")
@@ -756,6 +765,31 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         child.env(key, value);
     }
     Ok(child)
+}
+
+/// An engine's command, and the configuration it runs with.
+fn start_of(engine: Engine, config: &Config, root: &Path, hw: &Hardware, kind: Kind) -> Result<(Config, Command)> {
+    Ok(match engine {
+        Engine::Amd => (config.clone(), crate::engine::command(config, root, hw)?),
+        Engine::Continued => {
+            let own = crate::continued::config(config, root)?;
+            let command = prepare_command(&own, root, kind)?;
+            (own, command)
+        }
+        Engine::Classic => (config.clone(), prepare_command(config, root, kind)?),
+    })
+}
+
+/// Makes a command of [`Kind::Shaders`] prepare them.
+fn prepare_shaders(child: &mut Command, config: &Config) {
+    if crate::continued::is(&config.paths.larp_exe) {
+        crate::continued::prepare(child, config);
+    } else {
+        child.arg("prepare-shaders").arg(&config.paths.game_dir).arg("--pipelines");
+    }
+    if let Some(workers) = config.launch.pipeline_workers {
+        child.arg("--jobs").arg(workers.to_string());
+    }
 }
 
 fn progress(text: &str) -> Option<(u64, u64)> {
@@ -811,6 +845,8 @@ struct RunReport {
     /// VODKA's own crash report lines (`larp: unhandled exception …` and the
     /// `title said:` lines after it), when the run ended on a fault.
     fault: Vec<String>,
+    /// The new engine said that the card stopped answering.
+    card_lost: bool,
 }
 
 struct Output {
@@ -860,6 +896,9 @@ impl Runner {
         let mut active = self.active.lock().unwrap();
         if active.kind.is_some() {
             active.cancelled = true;
+            if let Some(group) = &active.group {
+                group.end()?;
+            }
             if let Some(child) = active.child.as_mut()
                 && child.try_wait()?.is_none()
             {
@@ -909,23 +948,40 @@ impl Runner {
             }
         }
         let root = runtime_dir(&config.paths.larp_exe)?;
-        let mut first = prepare_command(&config, &root, kind)?;
-        // Upgrade GT(a): online Story Co-op (Host starts the server here, Join fetches the host's save).
-        let mut coop = if kind == Kind::Play { crate::coop::prepare(base, &root, &config)? } else { None };
-        if let Some(c) = &coop {
-            for (k, v) in &c.env {
-                first.env(k, v);
-            }
+        // Upgrade GT(a): the engine for this card (`engine`). The AMD one prepares its shaders inside Play, so the
+        // other operations are the Classic engine's there.
+        let hw = crate::hardware::detect();
+        let mut engine = crate::engine::chosen(&config, &hw);
+        if engine == Engine::Amd && kind != Kind::Play {
+            engine = Engine::Classic;
         }
+        ensure!(!crate::engine::in_use(&root), "The game is still running. Close it first.");
+        // The engine is fetched first where it is missing or another version is there. Until then, and if that fails,
+        // the one that is there starts, or else the Classic engine.
+        let fetch = crate::engine::pack(engine).filter(|pack| pack.wanted(&root)).map(|pack| (pack, engine));
+        if fetch.is_some_and(|(pack, _)| !pack.is_there(&root)) {
+            engine = Engine::Classic;
+        }
+        let asked = config;
+        let (mut config, mut first) = start_of(engine, &asked, &root, &hw, kind)?;
+        // Upgrade GT(a): online Story Co-op (Host starts the server here, Join fetches the host's save).
+        let mut coop = if kind == Kind::Play { crate::coop::prepare(base, &root, &asked)? } else { None };
         let safe_marker = base.join(SAFE_START_MARKER);
         let recompile_marker = base.join(UPDATE_RECOMPILE_MARKER);
-        let safe_start = kind == Kind::Play && safe_marker.is_file();
-        if safe_start {
-            apply_safe_start(&mut first);
-        }
+        let safe_start = kind == Kind::Play && engine != Engine::Amd && safe_marker.is_file();
         let logs = base.join("logs");
         fs::create_dir_all(&logs)?;
-        first.env("LARP_CRASH_DUMP_DIR", &logs);
+        let (coop_env, dumps) = (coop.as_ref().map(|c| c.env.clone()).unwrap_or_default(), logs.clone());
+        let dress = move |command: &mut Command| {
+            for (key, value) in &coop_env {
+                command.env(key, value);
+            }
+            if safe_start {
+                apply_safe_start(command);
+            }
+            command.env("LARP_CRASH_DUMP_DIR", &dumps);
+        };
+        dress(&mut first);
         let log = OpenOptions::new()
             .create(true)
             .append(true)
@@ -946,6 +1002,7 @@ impl Runner {
         *active = Active {
             kind: Some(kind),
             child: None,
+            group: None,
             cancelled: false,
         };
         drop(active);
@@ -964,13 +1021,14 @@ impl Runner {
                 "==================== SESSION START (unix={unix_now}) ====================\n\
                  launcher: {} (build {})\n\
                  hardware: gpu={} (VRAM {}) | cores={} | os={}\n\
-                 options: console={} res={} rt={} diag={} async_compute={} lazy_pipelines={} workers={} weather_fix={} mfg={}",
+                 options: engine={} console={} res={} rt={} diag={} async_compute={} lazy_pipelines={} workers={} weather_fix={} mfg={}",
                 env!("CARGO_PKG_VERSION"),
                 env!("VODKA_BUILD_ID"),
                 hw.gpu.as_deref().unwrap_or("unknown"),
                 vram,
                 hw.logical_cores,
                 hw.os,
+                format!("{engine:?}").to_ascii_lowercase(),
                 config.launch.console,
                 config.launch.resolution,
                 config.launch.rt,
@@ -981,11 +1039,25 @@ impl Runner {
                 config.launch.weather_fix,
                 config.launch.use_mfg_unlocker,
             ));
-            output.note(format!(
-                "{} • {}",
-                kind.label(),
-                config.paths.larp_exe.display()
-            ));
+            if let Some((pack, wanted)) = fetch {
+                let fetched = runner
+                    .fetch(pack, &root, &mut output)
+                    .and_then(|()| start_of(wanted, &asked, &root, &hw, kind));
+                match fetched {
+                    Ok((own, mut command)) => {
+                        dress(&mut command);
+                        (config, first, engine) = (own, command, wanted);
+                    }
+                    Err(error) if !runner.active.lock().unwrap().cancelled => {
+                        output.note(format!("{error:#}"));
+                        output.note("Going on with the engine that is here. The next Play tries again.");
+                    }
+                    Err(_) => {}
+                }
+            }
+            let new_engine = engine == Engine::Amd;
+            let started = if new_engine { crate::engine::exe(&root) } else { config.paths.larp_exe.clone() };
+            output.note(format!("{} • {}", kind.label(), started.display()));
             if config.launch.diagnostic_mode {
                 output.note("Diagnostic Mode ON: LARP_LOG=info,larp=debug, LARP_D3D12_DRED=1, LARP_D3D12_DEBUG=1, LARP_STALL_S=10, RUST_BACKTRACE=full, minidumps enabled (expect lower FPS).");
             }
@@ -1016,19 +1088,24 @@ impl Runner {
             if safe_start {
                 output.note("Safe start: the last Play ended with a GPU device reset, so this start runs once with frame generation and Anti-Lag off. Your settings are unchanged: the next start after a clean exit uses them again.");
             }
-            let result = runner.run(first, &config, &root, &recompile_marker, &mut output);
+            let result = runner.run(first, &config, &root, &recompile_marker, engine, &mut output);
             if let Some(c) = coop.as_mut() {
                 c.stop();
             }
             let mut safe_next = false;
             let cancelled = runner.active.lock().unwrap().cancelled;
             let device_reset = !cancelled
+                && !new_engine
                 && kind == Kind::Play
                 && matches!(&result, Ok(report) if !report.exit.success() && report.panic.is_none() && device_lost(report.exit.code()));
             if !cancelled {
                 if let Ok(report) = &result {
-                    if kind == Kind::Shaders && report.exit.success() && recompile_marker.is_file() {
-                        let _ = fs::remove_file(&recompile_marker);
+                    if kind == Kind::Shaders && report.exit.success() {
+                        if engine == Engine::Continued {
+                            crate::continued::set_prepared(&config);
+                        } else if recompile_marker.is_file() {
+                            let _ = fs::remove_file(&recompile_marker);
+                        }
                     }
                 }
             }
@@ -1064,6 +1141,11 @@ impl Runner {
                         "Shader translation finished in compatibility mode".into()
                     }
                     Ok(report) if report.exit.success() => format!("{} finished", kind.label()),
+                    Ok(report) if new_engine => {
+                        output.status.failed = true;
+                        let safer = report.card_lost && crate::engine::card_lost(&root);
+                        crate::engine::ended(report.exit.code(), report.panic.as_deref(), report.card_lost, safer)
+                    }
                     Ok(report) if kind == Kind::Profile && report.exit.code() == Some(3) => {
                         "NVIDIA shader profile needs no changes".into()
                     }
@@ -1115,10 +1197,22 @@ impl Runner {
         config: &Config,
         root: &Path,
         recompile_marker: &Path,
+        engine: Engine,
         output: &mut Output,
     ) -> Result<RunReport> {
         let kind = output.status.kind;
         match kind {
+            // It prepares its own shaders, and tells how far it is.
+            Kind::Play if engine == Engine::Amd => {}
+            // It comes with its own replacement shaders, and an update of the launcher changes nothing in it.
+            Kind::Play if engine == Engine::Continued => {
+                ensure_nvprofile(&config.paths.larp_exe, root, output);
+                if !crate::continued::prepared(config) {
+                    self.prepare_before_play(config, root, None, output)?;
+                    crate::continued::set_prepared(config);
+                }
+            }
+            Kind::Shaders if engine == Engine::Continued => prepare_shaders(&mut first, config),
             Kind::Play => {
                 sync_shaders(config, root, output)?;
                 ensure!(!self.active.lock().unwrap().cancelled, "Operation canceled");
@@ -1126,32 +1220,21 @@ impl Runner {
                 ensure_nvprofile(&config.paths.larp_exe, root, output);
                 let update_recompile = recompile_marker.is_file();
                 if update_recompile || first_start_prepare(root, &config.paths.cache_dir) {
-                    self.prepare_before_play(
-                        config,
-                        root,
-                        recompile_marker,
-                        update_recompile,
-                        output,
-                    )?;
+                    self.prepare_before_play(config, root, update_recompile.then_some(recompile_marker), output)?;
                 }
             }
             Kind::Shaders => {
                 sync_shaders(config, root, output)?;
                 ensure!(!self.active.lock().unwrap().cancelled, "Operation canceled");
                 warn_foreign_shaders(config, root, output);
-                first
-                    .arg("prepare-shaders")
-                    .arg(&config.paths.game_dir)
-                    .arg("--pipelines");
-                if let Some(workers) = config.launch.pipeline_workers {
-                    first.arg("--jobs").arg(workers.to_string());
-                }
+                prepare_shaders(&mut first, config);
             }
             Kind::Profile => {
                 first.arg("nvprofile");
             }
         };
-        let report = self.execute(first, output, kind == Kind::Play && config.launch.auto_minimize)?;
+        let minimize = kind == Kind::Play && config.launch.auto_minimize;
+        let report = self.execute(first, output, minimize, engine == Engine::Amd)?;
         if kind == Kind::Profile
             && report.exit.code() == Some(2)
             && !self.active.lock().unwrap().cancelled
@@ -1160,10 +1243,11 @@ impl Runner {
             if run_nvprofile_elevated(&config.paths.larp_exe, root) {
                 let mut recheck = prepare_command(config, root, kind)?;
                 recheck.arg("nvprofile");
-                return self.execute(recheck, output, false);
+                return self.execute(recheck, output, false, false);
             }
         }
         if kind == Kind::Shaders
+            && engine == Engine::Classic
             && !report.exit.success()
             && report.unknown_prepare
             && !self.active.lock().unwrap().cancelled
@@ -1180,16 +1264,31 @@ impl Runner {
             if let Some(workers) = config.launch.pipeline_workers {
                 fallback.arg("--jobs").arg(workers.to_string());
             }
-            let mut report = self.execute(fallback, output, false)?;
+            let mut report = self.execute(fallback, output, false, false)?;
             report.compatibility_mode = true;
             return Ok(report);
         }
         Ok(report)
     }
 
+    /// Fetches an engine, with how far it is in the window.
+    fn fetch(&self, pack: &crate::pack::Pack, root: &Path, output: &mut Output) -> Result<()> {
+        let what = format!("Downloading {}, the engine for this graphics card", pack.title);
+        output.note(what.clone());
+        let result = pack.install(root, &|| self.active.lock().unwrap().cancelled, &mut |done, total| {
+            (output.status.done, output.status.total) = (Some(done >> 20), Some((total >> 20).max(1)));
+            output.message(what.clone());
+        });
+        (output.status.done, output.status.total) = (None, None);
+        if result.is_ok() {
+            output.note(format!("{} is installed", pack.title));
+        }
+        result
+    }
+
     /// Prepares shaders and pipelines before Play: either on a fresh install /
     /// newly shipped pipeline list, or when forced after a launcher update
-    /// (`update_recompile`). After an update, preparation must succeed before
+    /// (`after_update`, the marker that says so). After an update, preparation must succeed before
     /// launching the game so stale shaders/pipelines are never used; on a normal
     /// first start, a failed preparation only leaves the start slower. A cancel
     /// always stops Play.
@@ -1197,10 +1296,10 @@ impl Runner {
         &self,
         config: &Config,
         root: &Path,
-        recompile_marker: &Path,
-        update_recompile: bool,
+        after_update: Option<&Path>,
         output: &mut Output,
     ) -> Result<()> {
+        let update_recompile = after_update.is_some();
         if update_recompile {
             output.note("Update installed: recompiling shaders and pipelines before play");
             output.status.kind = Kind::Shaders;
@@ -1211,22 +1310,16 @@ impl Runner {
             output.message("First start: preparing shaders");
         }
         let mut prepare = prepare_command(config, root, Kind::Shaders)?;
-        prepare
-            .arg("prepare-shaders")
-            .arg(&config.paths.game_dir)
-            .arg("--pipelines");
-        if let Some(workers) = config.launch.pipeline_workers {
-            prepare.arg("--jobs").arg(workers.to_string());
-        }
-        let report = self.execute(prepare, output, false);
+        prepare_shaders(&mut prepare, config);
+        let report = self.execute(prepare, output, false, false);
         output.status.kind = Kind::Play;
         output.status.done = None;
         output.status.total = None;
         ensure!(!self.active.lock().unwrap().cancelled, "Operation canceled");
         match report {
             Ok(report) if report.exit.success() => {
-                if update_recompile {
-                    let _ = fs::remove_file(recompile_marker);
+                if let Some(marker) = after_update {
+                    let _ = fs::remove_file(marker);
                     output.note("Update installed: shaders and pipelines recompiled");
                 } else {
                     output.note("First start: shaders prepared");
@@ -1243,7 +1336,7 @@ impl Runner {
                     "Shader and pipeline recompilation after update failed ({error:#}). Click Play or Prepare Shaders again to retry."
                 );
             }
-            Ok(_) => output.note("First start: shader preparation failed; the game compiles its pipelines itself"),
+            Ok(_) => output.note("First start: shader preparation failed; the game compiles the rest itself. Prepare Shaders tries again."),
             Err(error) => output.note(format!(
                 "First start: shader preparation failed ({error:#}); the game compiles its pipelines itself"
             )),
@@ -1251,16 +1344,34 @@ impl Runner {
         Ok(())
     }
 
-    fn execute(&self, mut command: Command, output: &mut Output, minimize_window: bool) -> Result<RunReport> {
+    /// `new_engine`: the game runs, and the launcher leaves the screen, only once its output says so.
+    fn execute(
+        &self,
+        mut command: Command,
+        output: &mut Output,
+        minimize_window: bool,
+        new_engine: bool,
+    ) -> Result<RunReport> {
         let mut active = self.active.lock().unwrap();
         ensure!(!active.cancelled, "Operation canceled");
-        let mut child = command.spawn().context("Starting vodka.exe")?;
+        let mut child = command.spawn().with_context(|| format!("Starting {}", Path::new(command.get_program()).display()))?;
+        if new_engine {
+            match crate::engine::Group::of(&child) {
+                Ok(group) => active.group = Some(group),
+                Err(error) => {
+                    let _ = child.kill();
+                    return Err(error);
+                }
+            }
+        }
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
         active.child = Some(child);
         drop(active);
 
-        if output.status.kind == Kind::Play {
+        if new_engine {
+            output.message("Starting the game");
+        } else if output.status.kind == Kind::Play {
             output.message("Game running");
             if minimize_window {
                 if let Some(window) = output.app.get_webview_window("main") {
@@ -1279,6 +1390,7 @@ impl Runner {
         let mut unknown_prepare = false;
         let mut panic: Option<String> = None;
         let mut fault: Vec<String> = Vec::new();
+        let mut card_lost = false;
         let mut exit = None;
         let mut disconnected = false;
         let mut exited_at = None;
@@ -1311,6 +1423,19 @@ impl Runner {
                     || (!fault.is_empty() && fault.len() < 4 && lower.trim_start().starts_with("title said:"))
                 {
                     fault.push(line.text.trim().trim_start_matches("larp: ").to_owned());
+                }
+                card_lost |= crate::engine::says_card_lost(&line.text);
+                if new_engine {
+                    if let Some((done, total)) = crate::engine::progress(&line.text) {
+                        (output.status.done, output.status.total) = (Some(done), Some(total));
+                        update = Some(format!("Preparing shaders: {done} of {total}"));
+                    } else if crate::engine::says_running(&line.text) {
+                        (output.status.done, output.status.total) = (None, None);
+                        update = Some("Game running".into());
+                        if minimize_window && let Some(window) = output.app.get_webview_window("main") {
+                            let _ = window.minimize();
+                        }
+                    }
                 }
                 unknown_prepare |= lower.contains("prepare-shaders")
                     && (lower.contains("unrecognized subcommand")
@@ -1353,13 +1478,20 @@ impl Runner {
                 thread::sleep(Duration::from_millis(60));
             }
         }
-        self.active.lock().unwrap().child = None;
+        let mut active = self.active.lock().unwrap();
+        active.child = None;
+        // Ended from outside, the engine would leave the game running without it.
+        if let Some(group) = active.group.take() {
+            let _ = group.end();
+        }
+        drop(active);
         Ok(RunReport {
             exit: exit.unwrap(),
             unknown_prepare,
             compatibility_mode: false,
             panic,
             fault,
+            card_lost,
         })
     }
 }

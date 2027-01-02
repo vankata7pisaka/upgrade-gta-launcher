@@ -230,7 +230,7 @@ fn allowed_update_url(url: &str) -> bool {
 }
 
 fn http_client(timeout: Duration) -> Result<Client> {
-    Client::builder()
+    crate::web::client()
         .connect_timeout(Duration::from_secs(15))
         .timeout(timeout)
         .user_agent(format!("VODKA-Launcher/{CURRENT_VERSION}"))

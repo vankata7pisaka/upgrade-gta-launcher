@@ -627,7 +627,7 @@ pub fn sync_tested_shaders(
     {
         return Ok(ShaderSyncOutcome::UpToDate { tag: prev.tag.clone(), count: prev.files.len() });
     }
-    let client = Client::builder()
+    let client = crate::web::client()
         .https_only(true)
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(300))
@@ -900,7 +900,7 @@ fn install_into(
 }
 
 pub fn install(app: &AppHandle, root: &Path, id: Option<&str>) -> Result<()> {
-    let client = Client::builder()
+    let client = crate::web::client()
         .https_only(true)
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(900))

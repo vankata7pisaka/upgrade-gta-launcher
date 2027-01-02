@@ -41,6 +41,8 @@ pub struct Paths {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LaunchOptions {
+    /// Upgrade GT(a): which engine Play starts (`engine::MODES`).
+    pub engine: String,
     pub console: String,
     pub resolution: String,
     pub skip_intro: bool,
@@ -87,6 +89,7 @@ pub struct LaunchOptions {
 impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
+            engine: crate::engine::DEFAULT_MODE.into(),
             console: "series-s".into(),
             resolution: DEFAULT.into(),
             skip_intro: true,
@@ -416,6 +419,7 @@ impl Config {
 
     pub fn validate(&self) -> Result<()> {
         let options = &self.launch;
+        ensure!(crate::engine::MODES.contains(&options.engine.as_str()), "Choose an engine (auto, continued or classic)");
         ensure!(
             options.graphics_preset.is_empty()
                 || matches!(

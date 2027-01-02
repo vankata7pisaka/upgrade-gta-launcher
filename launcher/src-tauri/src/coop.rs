@@ -49,6 +49,8 @@ pub struct CoopConfig {
     pub character: String,
     /// Host: both play the same protagonist.
     pub same_character: bool,
+    /// Off: the mod's F8 menu works when playing alone too.
+    pub alone: bool,
 }
 
 impl Default for CoopConfig {
@@ -60,6 +62,7 @@ impl Default for CoopConfig {
             host: String::new(),
             character: "jason".into(),
             same_character: true,
+            alone: true,
         }
     }
 }
@@ -163,11 +166,55 @@ fn check_name(name: &str) -> Result<String> {
     Ok(n.to_string())
 }
 
-/// Prepares a Play in co-op (`root`: the folder of vodka.exe). Nothing for "off".
+const MOD_ON: [(&str, &str); 7] = [
+    ("REVIVED_ENABLED", "1"),
+    ("REVIVED_PUPPETS", "1"),
+    ("REVIVED_DEDICATED", "1"),
+    ("REVIVED_OVERLAY", "0"),
+    ("REVIVED_GAME_THREAD", "0"),
+    ("REVIVED_AMBIENT", "1"),
+    ("REVIVED_AMBIENT_PEDS", "1"),
+];
+
+/// Playing alone with the mod's F8 menu: its swap of Jason and Lucia goes through the server, so one runs that only this
+/// computer reaches. It shares no save and leaves the player's own alone.
+fn alone(base: &Path, root: &Path, config: &Config) -> Result<Option<Session>> {
+    let mods = root.join("mods");
+    let server_exe = root.join("coop").join("story-coop-server.exe");
+    let here = config.coop.alone && config.mods.enabled && mods.join("story-coop.dll").is_file() && server_exe.is_file();
+    // With that file the mod starts a server itself.
+    if !here || mods.join("story-coop-solo.txt").is_file() {
+        return Ok(None);
+    }
+    let dir = coop_dir(base).join("alone");
+    let shared = dir.join("shared-save");
+    fs::create_dir_all(&shared)?;
+    // The shared copy is made anew from this game's save; an old one must not come back over it.
+    for old in ["current.zip", "meta.json"] {
+        let _ = fs::remove_file(shared.join(old));
+    }
+    let toml = write_server_toml(&dir, None)?;
+    let server = Watch::start(spawn_server(&server_exe, &toml, &dir)?, server_exe, toml, dir.clone());
+    let mut env = vec![
+        ("REVIVED_NAME".to_string(), check_name(&config.coop.name)?),
+        ("REVIVED_SAVE_DIR".to_string(), dir.join("no-shared-save").display().to_string()),
+        ("REVIVED_MINE_FILE".to_string(), dir.join("mine.txt").display().to_string()),
+        ("REVIVED_LOG".to_string(), dir.join("game.log").display().to_string()),
+        ("REVIVED_SERVER".to_string(), format!("127.0.0.1:{GAME_PORT}")),
+    ];
+    env.extend(MOD_ON.map(|(k, v)| (k.to_string(), v.to_string())));
+    Ok(Some(Session { env, server: Some(server), note: "F8 opens the menu (Jason/Lucia, skip a mission).".into() }))
+}
+
+/// Prepares a Play in co-op (`root`: the folder of vodka.exe). For "off" only the F8 menu, if that is wanted.
 pub fn prepare(base: &Path, root: &Path, config: &Config) -> Result<Option<Session>> {
     let c = &config.coop;
     if !c.on() {
-        return Ok(None);
+        // A menu is no reason to keep someone from playing.
+        return Ok(alone(base, root, config).unwrap_or_else(|why| {
+            let note = format!("F8 menu: off this time ({why:#})");
+            Some(Session { env: Vec::new(), server: None, note })
+        }));
     }
     let dll = root.join("mods").join("story-coop.dll");
     if !dll.is_file() {
@@ -189,17 +236,7 @@ pub fn prepare(base: &Path, root: &Path, config: &Config) -> Result<Option<Sessi
     ];
     // As Story Co-op's own launcher starts it. Without REVIVED_DEDICATED the mod ran only half (no partner's
     // body, missions, wallet or car slots) and crashed the game when the host sat in a car.
-    for (k, v) in [
-        ("REVIVED_ENABLED", "1"),
-        ("REVIVED_PUPPETS", "1"),
-        ("REVIVED_DEDICATED", "1"),
-        ("REVIVED_OVERLAY", "0"),
-        ("REVIVED_GAME_THREAD", "0"),
-        ("REVIVED_AMBIENT", "1"),
-        ("REVIVED_AMBIENT_PEDS", "1"),
-    ] {
-        env.push((k.to_string(), v.to_string()));
-    }
+    env.extend(MOD_ON.map(|(k, v)| (k.to_string(), v.to_string())));
     if c.mode == "host" {
         let server_exe = root.join("coop").join("story-coop-server.exe");
         if !server_exe.is_file() {
@@ -220,7 +257,7 @@ pub fn prepare(base: &Path, root: &Path, config: &Config) -> Result<Option<Sessi
         keep_copy(&user_dir, &dir.join("backups"), "host")?;
         let zip = pack(&user_dir)?;
         replace_current(&shared, &zip)?;
-        let toml = write_server_toml(&host_dir, c)?;
+        let toml = write_server_toml(&host_dir, Some(c))?;
         let server = spawn_server(&server_exe, &toml, &host_dir)?;
         let server = Watch::start(server, server_exe.clone(), toml.clone(), host_dir.clone());
         env.push(("REVIVED_SERVER".into(), format!("127.0.0.1:{GAME_PORT}")));
@@ -337,15 +374,19 @@ pub fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn write_server_toml(host_dir: &Path, c: &CoopConfig) -> Result<PathBuf> {
+/// The server's settings for a host's friends, or (`None`) for this computer alone.
+fn write_server_toml(host_dir: &Path, host: Option<&CoopConfig>) -> Result<PathBuf> {
     let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let one = CoopConfig::default();
+    let c = host.unwrap_or(&one);
+    let (bind, players) = if host.is_some() { ("0.0.0.0", 4) } else { ("127.0.0.1", 1) };
     let ch = if c.character.eq_ignore_ascii_case("lucia") { "lucia" } else { "jason" };
     let text = format!(
         "port = {GAME_PORT}\n\
          save_sync_port = {SYNC_PORT}\n\
-         bind = \"0.0.0.0\"\n\
+         bind = \"{bind}\"\n\
          password = \"{}\"\n\
-         max_players = 4\n\
+         max_players = {players}\n\
          name = \"Upgrade GT(a) Story Co-op\"\n\
          lobby = \"local\"\n\
          story_coop = true\n\
@@ -608,6 +649,40 @@ fn hostname() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alone_only_this_computer_reaches_the_server() {
+        let dir = tmp("alone-toml");
+        let friends = CoopConfig { password: "p".into(), character: "lucia".into(), ..CoopConfig::default() };
+        let text = |host: Option<&CoopConfig>| fs::read_to_string(write_server_toml(&dir, host).unwrap()).unwrap();
+        let (one, many) = (text(None), text(Some(&friends)));
+        assert!(one.contains("bind = \"127.0.0.1\"") && one.contains("max_players = 1\n") && one.contains("password = \"\""));
+        assert!(many.contains("bind = \"0.0.0.0\"") && many.contains("max_players = 4\n") && many.contains("password = \"p\""));
+        assert!(many.contains("host_character = \"lucia\""));
+    }
+
+    #[test]
+    fn alone_without_the_mod_or_its_switch_nothing_starts() {
+        let (base, root) = (tmp("alone-base"), tmp("alone-root"));
+        let mut config = Config::default();
+        config.mods.enabled = true;
+        assert!(prepare(&base, &root, &config).unwrap().is_none(), "no mod in the package");
+        fs::create_dir_all(root.join("mods")).unwrap();
+        fs::create_dir_all(root.join("coop")).unwrap();
+        fs::write(root.join("mods").join("story-coop.dll"), b"x").unwrap();
+        fs::write(root.join("coop").join("story-coop-server.exe"), b"no program").unwrap();
+        config.coop.alone = false;
+        assert!(prepare(&base, &root, &config).unwrap().is_none(), "switched off");
+        config.coop.alone = true;
+        config.mods.enabled = false;
+        assert!(prepare(&base, &root, &config).unwrap().is_none(), "mods off");
+        config.mods.enabled = true;
+        let session = prepare(&base, &root, &config).unwrap().expect("a note");
+        assert!(session.env.is_empty() && session.server.is_none(), "the game starts without the menu");
+        assert!(session.note.contains("off this time"), "{}", session.note);
+        fs::write(root.join("mods").join("story-coop-solo.txt"), b"").unwrap();
+        assert!(prepare(&base, &root, &config).unwrap().is_none(), "the mod does it itself");
+    }
 
     /// Live: the installed server, started as Play starts it, still answers after 30 s (it was frozen by Windows
     /// within 20 s when started with no window). `UGTA_COOP_SERVER=<exe> cargo test -- --ignored server_stays_awake`

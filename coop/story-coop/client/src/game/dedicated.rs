@@ -264,6 +264,7 @@ pub fn install(base: usize) -> Result<(), String> {
         g::GET_AMMO_IN_PED_WEAPON,
         g::SET_PED_SHOOTS_AT_COORD,
     ];
+    let mut differs = Vec::new();
     for site in sites
         .into_iter()
         .chain(commands.into_iter().flat_map(|c| [c.handler, c.id]))
@@ -273,8 +274,11 @@ pub fn install(base: usize) -> Result<(), String> {
             || !super::mem::read_into(base + site.rva as usize, &mut bytes)
             || (bytes != site.bytes && !translated_lock(base, site))
         {
-            return Err(format!("mapped title differs at {}", site.name));
+            differs.push(site.name);
         }
+    }
+    if !differs.is_empty() {
+        return Err(format!("mapped title differs at {}", differs.join(", ")));
     }
     // A85: map blips are optional; a mismatch only turns them off (see blips.rs).
     let _ = super::blips::validate(base);
@@ -321,6 +325,19 @@ pub fn install(base: usize) -> Result<(), String> {
     }
 }
 
+/// PengVIn on Windows (WingVIn and our engine for AMD cards) leaves the instruction `mov rax, gs:[0x58]` and only moves
+/// its address: to one of the 64 direct slots of the thread's block (`TlsSlots`, 0x1480), which holds the title's own array.
+fn moved_slot(load: [u8; 9]) -> Option<u32> {
+    let at = u32::from_le_bytes(load[5..].try_into().unwrap());
+    (load[..5] == [0x65, 0x48, 0x8b, 0x04, 0x25] && (0x1480..0x1480 + 64 * 8).contains(&at) && at % 8 == 0).then(|| (at - 0x1480) / 8)
+}
+
+/// That slot, where the engine keeps the game's thread-local storage apart.
+pub(super) fn title_slot(base: usize) -> Option<u32> {
+    let mut load = [0; 9];
+    super::mem::read_into(base + g::LOCK_ENTER.rva as usize + 18, &mut load).then(|| moved_slot(load)).flatten()
+}
+
 /// Larp (and its forks: VODKA, larp-more-better, Nerr, Bandaid) rewrites the thread-local
 /// load in `LOCK_ENTER` (`mov rax, gs:[0x58]`) to its per-register adapter thunk (`call rel32; nop4`).
 /// Verify the full untouched prefix, call site, and target thunk shape (both disp32 and disp8 `lea`).
@@ -331,11 +348,13 @@ fn translated_lock(base: usize, site: viper_rt::layout::Site) -> bool {
     let at = base + site.rva as usize;
     let mut code = [0; 27];
     let i = 18;
-    if !super::mem::read_into(at, &mut code)
-        || code[..i] != site.bytes[..i]
-        || code[i] != 0xe8
-        || code[i + 5..] != [0x0f, 0x1f, 0x40, 0]
-    {
+    if !super::mem::read_into(at, &mut code) || code[..i] != site.bytes[..i] {
+        return false;
+    }
+    if moved_slot(code[i..].try_into().unwrap()).is_some() {
+        return true;
+    }
+    if code[i] != 0xe8 || code[i + 5..] != [0x0f, 0x1f, 0x40, 0] {
         return false;
     }
     let delta = i32::from_le_bytes(code[i + 1..i + 5].try_into().unwrap());
@@ -9455,4 +9474,22 @@ fn test_bullet_at_me() -> Option<i32> {
 fn bullet_shots() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("REVIVED_SHOT_BULLET").map_or(true, |v| v != "0"))
+}
+
+#[cfg(test)]
+mod moved_slot_tests {
+    #[test]
+    fn only_the_same_load_from_a_direct_slot_counts() {
+        let load = |at: u32| {
+            let mut code = [0x65, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0];
+            code[5..].copy_from_slice(&at.to_le_bytes());
+            code
+        };
+        assert_eq!((super::moved_slot(load(0x1480)), super::moved_slot(load(0x1480 + 63 * 8))), (Some(0), Some(63)));
+        // The unmoved load, the slot after the last, and an address inside a slot.
+        assert!(![0x58, 0x1480 + 64 * 8, 0x1484].into_iter().any(|at| super::moved_slot(load(at)).is_some()));
+        let mut other = load(0x1480);
+        other[1] = 0x4c; // into r8, not rax
+        assert!(super::moved_slot(other).is_none());
+    }
 }

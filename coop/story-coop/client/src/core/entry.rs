@@ -114,6 +114,7 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
     let dll = module_path(OUR_MODULE.load(Ordering::Relaxed) as HMODULE);
     let dir = std::path::Path::new(&dll).parent().map(|p| p.to_path_buf()).unwrap_or_default();
 
+    let solo = super::solo::start(&dir);
     let mut config_note: String;
     let cfg = {
         let file = dir.join("revived.toml");
@@ -147,6 +148,9 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
     let exe_hash = sha256_file(&exe);
     log.line(&format!("ReVIved {VERSION} loaded from {dll}"));
     log.line(&format!("larp exe {exe} SHA-256 {}", exe_hash.map(|h| hex(&h)).unwrap_or("unreadable".into())));
+    if let Some(note) = solo {
+        log.line(&note);
+    }
     log.line(&config_note);
     let Some(cfg) = cfg else { return 0 };
     // A121: split screen's one controller per game, before the title starts reading pads.
@@ -202,7 +206,14 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
             log.line(&format!("preset import: {result:?}"));
         }
         match crate::game::dedicated::install(base) {
-            Ok(()) => { dedicated_ready = true; log.line("dedicated: validated Xbox home callback installed"); }
+            Ok(()) => {
+                dedicated_ready = true;
+                log.line("dedicated: validated Xbox home callback installed");
+                // This thread asks the game about the people and cars around.
+                if crate::game::own_tls::take(base) {
+                    log.line("the game's thread-local storage is apart: this thread has its own");
+                }
+            }
             Err(e) => log.line(&format!("dedicated disabled: {e}")),
         }
         if std::env::var("REVIVED_MENU_PAUSES").as_deref() == Ok("1") {
@@ -336,6 +347,9 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
     if let Some(f) = record.as_mut() {
         let _ = writeln!(f, "# revived-bot path recorded by ReVIved {VERSION}: t x y z heading move");
     }
+    let mut hide_fkeys = crate::game::fkeys::needed();
+    let mut guard_views = true;
+    let mut views_skipped = 0;
     loop {
         let now_us = epoch.elapsed().as_micros() as u64;
         let mut out_log = Lines::default();
@@ -389,6 +403,27 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
                 was_in_front = front;
                 out_log.line(if front { "the game's window is in front again" } else { "another window is in front of the game's" });
             }
+            if guard_views {
+                // SAFETY: the mapped title image.
+                match unsafe { super::texguard::install(base) } {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        guard_views = false;
+                        out_log.line("textures: changes to an emptied view are left out");
+                    }
+                    Err(e) => {
+                        guard_views = false;
+                        out_log.line(&format!("textures: no guard for emptied views: {e}"));
+                    }
+                }
+            }
+            if hide_fkeys && front {
+                hide_fkeys = false;
+                out_log.line(&match crate::game::fkeys::install() {
+                    Ok(()) => "F5 and F8: only for the menus, the runner's own switches on them are off".to_string(),
+                    Err(e) => format!("F5 and F8: can't keep them from the runner: {e}"),
+                });
+            }
             if session.in_world != was_in_world {
                 was_in_world = session.in_world;
                 if !was_in_world && session.in_menu {
@@ -412,6 +447,14 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
             }
             let now = Instant::now();
             if now >= next_summary {
+                let skipped = super::texguard::SKIPPED.load(Ordering::Relaxed);
+                if skipped != views_skipped {
+                    views_skipped = skipped;
+                    out_log.line(&format!(
+                        "textures: {skipped} changes to an emptied view left out, the last at {:#x}",
+                        super::texguard::LAST.load(Ordering::Relaxed)
+                    ));
+                }
                 next_summary = now + Duration::from_secs(5);
                 out_log.line(&session.summary());
                 if game_thread {

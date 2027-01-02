@@ -22,5 +22,9 @@ pub mod pads;
 pub mod parting;
 pub mod save_watcher;
 pub mod session;
+#[cfg(windows)]
+pub mod solo;
+#[cfg(windows)]
+pub mod texguard;
 pub mod tick;
 pub mod worldlog;

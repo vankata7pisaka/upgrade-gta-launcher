@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.6.0 — Upgrade GT(a) Launcher: a second, much faster engine for AMD cards, Vodka Continued's for the others
+
+- **A new engine for AMD cards from the Radeon RX 6000 series up**, chosen by itself when the card can run it: our fork of **WingVIn 0.1.22** by its authors (GPL-3.0-or-later, see `engine\CREDITS.txt`), which draws with Vulkan and brings its own graphics driver for the game (Mesa RADV; the driver of Windows stays as it is). The launcher downloads it at the first Play (150 MB, checked against its SHA-256); its source is `upgrade-engine-amd-source.zip` of this release and `engine/` of the repository.
+- **The engine of Vodka Continued 1.1.5 for NVIDIA cards and every other one**, by ClemEsBot1 and others (GPL-3.0-or-later). The launcher fetches it from [its authors' release](https://git.gtahub.st/ClemEsBot1/vodka-continued/releases) at the first Play (40 MB, checked against its SHA-256) and prepares its shaders once, which can take up to an hour. Tried here on an AMD card only, not yet on an NVIDIA one. Saves, settings, mods and the online mode are the same in every engine. The engine the launcher had until now stays as "Classic"; all of them can be picked by hand.
+- **FSR 4.1 in the new engine**, with AMD's own network for RX 6000 cards, FSR 3.1, XeSS, and frame generation 2x by XeSS or FSR.
+- **Measured on an RX 6650 XT (8 GB) + Ryzen 5 5500**, 1920x1080 with FSR 4.1 Quality, hardware ray tracing, XeSS frame generation 2x, the same spot in the city, Discord running: 44 to 45 real frames a second (1% low 36), every one doubled by frame generation. Vodka Continued 1.1.4 at the same settings and quarter-size textures: 33. A ten-minute flight through 14 stretches of town and country: 47 on average, 37 in the heaviest minute, no standstill, nothing moved out of the card.
+- **Made for 8 GB cards** (our changes to that engine and its driver):
+  - 640 MB of the card's memory that its driver lost at the start are used again for textures.
+  - Memory the game never reads is found while you play and leaves the card from the second start on.
+  - The fall of Windows' memory limit while the game loads no longer keeps 150 to 250 MB of the card empty for the first two minutes.
+  - Generated frames are made on a queue of their own, and in full screen every one of them reaches the screen.
+- **Texture detail starts at Half** on cards with less than 10 GB, and at Quarter with less than 7 GB: full textures do not fit there, and the ones left in the PC's memory cost 3 to 4 ms a frame.
+- **Its settings are on a page of their own** (Drive). The first start prepares its shaders (two to three minutes) and shows how far it is.
+- **Fix: downloads failed on PCs whose antivirus looks into secure connections** (Avast, for one): the launcher now trusts the certificates Windows trusts, like a browser does.
+- **The launcher rests behind the game**: its page stands still and reads nothing, and it no longer takes 100 MB of the graphics card's memory.
+- **F8 menu when alone**: the online mod's menu (swap Jason and Lucia, skip a mission, cars, weapons) now works without a friend; the launcher starts a server only this PC can reach. Can be switched off in MODS.
+- **F5 in the new engine** opens the engine's own menu: GrandTheftMenu draws with Direct3D 12 and cannot show there.
+- **Stop ends the game for sure**, also when it was started by another program of the engine, and Play refuses to start a second game beside one that still runs.
+
 ## 1.5.5 — Upgrade GT(a) Launcher: no more standstill every 3 seconds with GrandTheftMenu
 
 - **Fix: with GrandTheftMenu the game stood still for about 60 ms every 3 seconds** on PCs with an input device that is slow to answer. The menu looks for gamepads by asking every USB and Bluetooth input device who it is, on a thread the game waits for, and the RGB controller of MSI boards ("MYSTIC LIGHT") takes that long to wake each time. A slow device is now asked once and its answer given again; quick ones are asked as before. For every mod in the `mods` folder; `LARP_MOD_HID_CACHE=0` turns it off.

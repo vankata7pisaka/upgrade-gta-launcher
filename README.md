@@ -2,7 +2,7 @@
 
 A Windows launcher and runtime for playing the Xbox Series version of GTA VI on a PC from **your own copy**, built on
 [vodka-rdna](https://github.com/VGLALALA/vodka-rdna) (VODKA, the fast fork of the `larp` compatibility layer, made to run on
-AMD Radeon cards), with its own changes to the core and an online mode for two players.
+AMD Radeon cards), with its own changes to the core, a faster engine for newer AMD cards and an online mode for up to four players.
 
 > **This repository contains no game files, game code, game assets, saves or caches.** You need your own copy of the game.
 > The project is independent of the game's developer and publisher, and of the authors of VODKA, vodka-rdna and Story Co-op.
@@ -15,6 +15,17 @@ Players: see **[README-BG.md](README-BG.md)** (Bulgarian) for setup, the online 
    To check it, compare `Get-FileHash -Algorithm SHA256 .\Upgrade-GTa-Launcher-win64.zip` with `SHA256SUMS.txt` of the same release.
 2. Extract it to a folder of its own, outside the game folder.
 3. Start `Upgrade GT(a) Launcher.exe`, point it to your game folder and press **Play**.
+
+## Engines
+
+The launcher picks the engine for the card and downloads it at the first Play, checked against its SHA-256. The
+Drive page → Engine picks another one by hand. Saves and mods are the same in all of them.
+
+| Card | Engine | Download |
+|---|---|---|
+| AMD RX 6000, 7000, 9000 | Our fork of [WingVIn 0.1.22](https://radicle.network/nodes/oak.radicle.garden/rad:z3LpR11DDTA6XyYrPfBAXGt4DGCho) (Vulkan), source in `upgrade-engine-amd-source.zip` of the release, changes in [`engine`](engine) | 150 MB |
+| NVIDIA and all others | [Vodka Continued 1.1.5](https://git.gtahub.st/ClemEsBot1/vodka-continued/src/tag/vodka-continued-1.1.5) by ClemEsBot1 and others (DirectX 12), from its authors' release | 40 MB |
+| Any, as a fallback | Classic: this repository's `vodka.exe` | in the ZIP |
 
 ## Updates
 
@@ -45,6 +56,7 @@ paths adjusted for another machine.
   (`revived-server.exe`, installed as `coop\story-coop-server.exe`).
 - `assemble.ps1`: puts the release folder together with the runtimes (D3D12 Agility SDK, FidelityFX, SDL3, shader
   replacements) from a vodka-rdna release.
+- [`engine`](engine): the AMD engine's changes and the scripts it is built with.
 - `make-release.ps1`: makes `Upgrade-GTa-Launcher-win64.zip` and `SHA256SUMS.txt` from that folder.
 
 To publish an update: raise the version in `launcher/package.json`, `launcher/src-tauri/Cargo.toml` and
@@ -53,5 +65,5 @@ publish a GitHub release tagged `v<version>` with the two files and the notes as
 
 ## License
 
-GPL-3.0, as vodka-rdna, VODKA and Story Co-op: see [LICENSE](LICENSE). Third-party runtimes in the release keep their own
+GPL-3.0, as vodka-rdna, VODKA, WingVIn, Vodka Continued and Story Co-op: see [LICENSE](LICENSE). Third-party runtimes in the release keep their own
 licenses (`licenses/`, `D3D12/LICENSE.txt`). The original vodka-rdna README is kept as [README-vodka-rdna.md](README-vodka-rdna.md).

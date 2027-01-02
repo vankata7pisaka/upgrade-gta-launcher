@@ -69,7 +69,7 @@ fn near(near_to: usize) -> Result<*mut u8, String> {
     Err("no free page near the hook site".into())
 }
 
-fn place(near_to: usize, code: &[u8]) -> Result<usize, String> {
+pub fn place(near_to: usize, code: &[u8]) -> Result<usize, String> {
     let page = near(near_to)?;
     // SAFETY: our fresh 4096-byte page; the thunk is ~150 bytes.
     unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), page, code.len()) };
@@ -112,6 +112,28 @@ pub unsafe fn hook_entry(entry: usize, prologue: &[u8], before: Before) -> Resul
         std::ptr::copy_nonoverlapping(jump.as_ptr(), entry as *mut u8, jump.len());
         VirtualProtect(entry as _, jump.len(), old, &mut old);
         FlushInstructionCache(GetCurrentProcess(), entry as _, jump.len());
+    }
+    Ok(())
+}
+
+/// Aims the `jmp rel32` that is at `at` somewhere else, in one store: other threads may be running it.
+///
+/// # Safety
+/// `at` is mapped code holding a five-byte jump whose bytes lie within one 8-byte word or cache line.
+pub unsafe fn aim_jump(at: usize, to: usize) -> Result<(), String> {
+    let to = i32::from_le_bytes(rel32(at + 5, to)?);
+    if (at + 1) % 64 > 60 {
+        return Err("the jump crosses a cache line".into());
+    }
+    let mut old = 0;
+    // SAFETY: the caller's code; its protection is put back after the write.
+    unsafe {
+        if VirtualProtect(at as _, 5, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+            return Err(format!("VirtualProtect(jump) failed: {}", std::io::Error::last_os_error()));
+        }
+        std::arch::asm!("mov dword ptr [{}], {:e}", in(reg) at + 1, in(reg) to, options(nostack, preserves_flags));
+        VirtualProtect(at as _, 5, old, &mut old);
+        FlushInstructionCache(GetCurrentProcess(), at as _, 5);
     }
     Ok(())
 }

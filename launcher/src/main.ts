@@ -55,6 +55,9 @@ import type {
   Config,
   CoopConfig,
   Definition,
+  EngineId,
+  EnginePage,
+  EngineSetting,
   Hardware,
   Language,
   LaunchOptions,
@@ -200,6 +203,10 @@ let modsPayload: ModsPayload | undefined
 let modsLoading = false
 let modsGuideOpen = false
 let modsDragOver = false
+
+/** Upgrade GT(a): the engines and the AMD one's settings (`engine.rs`). */
+let enginePage: EnginePage | undefined
+let engineQueue: Promise<unknown> = Promise.resolve()
 
 let telemetry: LiveTelemetry = { startedAt: null, fps: null, frameMs: null }
 let shaderStats: ShaderStats = { translated: null, total: null, cached: null, pipelines: null }
@@ -879,7 +886,16 @@ function resetLiveMetrics(kind: ProcessKind): void {
 
 function ingestLogMetrics(line: LogLine): void {
   const text = line.text
-  if (process?.active && process.kind === 'play') {
+  if (process?.active && process.kind === 'play' && newEngineActive()) {
+    // "speed: 43.2 fps, 1% low 35.6, frames 22.9 ms (...)", said every 30 seconds.
+    const speed = text.match(/\bspeed: (\d+(?:\.\d+)?) fps.*? frames (\d+(?:\.\d+)?) ms/)
+    if (speed) {
+      telemetry.fps = Number.parseFloat(speed[1])
+      telemetry.frameMs = Number.parseFloat(speed[2])
+      updateHeroLiveReadout()
+      updateTopbarLiveChip()
+    }
+  } else if (process?.active && process.kind === 'play') {
     const fpsMatch = text.match(/\b(\d+(?:\.\d+)?)\s*fps(?:,\s*(\d+(?:\.\d+)?)\s*ms\/frame)?/i)
     if (fpsMatch) {
       const fps = Number.parseFloat(fpsMatch[1])
@@ -1046,6 +1062,10 @@ function updateChrome(): void {
   const consoleDot = el('nav-dot-console')
   if (consoleDot) consoleDot.hidden = !process?.active
 
+  // The AMD engine prepares its own shaders when it starts.
+  const shadersBtn = document.querySelector<HTMLButtonElement>('.actionbar [data-process="shaders"]')
+  if (shadersBtn) shadersBtn.hidden = newEngineActive()
+
   const modsBadge = el('nav-badge-mods')
   if (modsBadge) {
     const activeMods =
@@ -1159,7 +1179,7 @@ function formatChoiceLabel(value: string): string {
 }
 
 function renderSegmentedHtml(
-  kind: 'setting' | 'option',
+  kind: 'setting' | 'option' | 'engine',
   key: string,
   current: string,
   options: SegmentedOption[],
@@ -1308,7 +1328,8 @@ function updateHeroLiveReadout(): void {
 function updateShaderDrawer(): void {
   const drawer = el('shader-drawer')
   if (!drawer) return
-  const show = !!process?.active && process.kind === 'shaders'
+  // The AMD engine prepares its shaders inside Play, and a missing engine is downloaded there.
+  const show = !!process?.active && (process.kind === 'shaders' || process.total != null)
   drawer.hidden = !show
   if (!show || !process) return
 
@@ -1328,7 +1349,9 @@ function updateShaderDrawer(): void {
   const pct = hasDeterminate ? Math.min(100, Math.round((Math.min(done, total) / total) * 100)) : null
 
   if (msgEl) {
-    if (hasDeterminate) {
+    if (hasDeterminate && process.message.startsWith('Downloading')) {
+      msgEl.textContent = `${process.message} · ${done.toLocaleString()} / ${total.toLocaleString()} MB`
+    } else if (hasDeterminate) {
       msgEl.textContent = `Translating shaders · ${done.toLocaleString()} / ${total.toLocaleString()}`
     } else if (!process.message || /^preparing shaders$/i.test(process.message.trim()) || /^starting/i.test(process.message.trim())) {
       msgEl.textContent = 'Scanning game shader archives (~1–2 min on first pass)…'
@@ -1492,7 +1515,113 @@ function renderXessBannerOnPlay(): string {
     </div>`
 }
 
+/** The engine Play starts: the best one for the card, or the one the player chose. */
+function activeEngine(): EngineId {
+  const engines = enginePage?.engines ?? ['classic']
+  const chosen = engines.find(id => id === config.launch.engine)
+  return chosen ?? engines[0]
+}
+
+/** The AMD engine has settings of its own and prepares its shaders when it starts. */
+function newEngineActive(): boolean {
+  return activeEngine() === 'amd'
+}
+
+async function refreshEngine(): Promise<void> {
+  try {
+    enginePage = await invoke<EnginePage>('engine_page', { config })
+  } catch (error) {
+    enginePage = undefined
+    setNotice(error, true)
+  }
+  refreshSettingsViewPreservingFocus()
+}
+
+function saveEngineSetting(key: string, value: string): void {
+  const page = enginePage
+  const setting = page?.settings.find(s => s.key === key)
+  if (!page || !setting) return
+  page.values[key] = value
+  savingCount++
+  updateSyncPill()
+  const write = engineQueue.then(() => invoke<Values>('save_engine', { config, changes: { [key]: value } }))
+  engineQueue = write
+    .then(saved => {
+      page.values = saved
+      flashSaved(`Saved · ${setting.label}: ${setting.choices.find(c => c.value === value)?.label ?? value}`)
+    })
+    .catch(error => {
+      setNotice(error, true)
+      void refreshEngine()
+    })
+    .finally(() => {
+      savingCount = Math.max(0, savingCount - 1)
+      updateSyncPill()
+    })
+  refreshSettingsViewPreservingFocus()
+}
+
+function renderQuickRow(label: string, hint: string, control: string): string {
+  return `
+      <div class="quick-item">
+        <div class="quick-copy">
+          <span class="quick-label">${esc(t(label))}</span>
+          <small class="quick-hint">${esc(t(hint))}</small>
+        </div>
+        <div class="quick-pair">${control}</div>
+      </div>`
+}
+
+const ENGINE_NAMES: Record<EngineId, string> = { amd: 'AMD', continued: 'Vodka Continued', classic: 'Classic' }
+
+function renderEngineChoice(): string {
+  if (!enginePage) return ''
+  const { engines, missing } = enginePage
+  const active = activeEngine()
+  const hints: Record<EngineId, string> = {
+    amd: missing.includes('amd')
+      ? 'Made for AMD cards from RX 6000 up, the fastest here. The first Play downloads it (150 MB) and prepares its shaders for a few minutes.'
+      : 'Made for AMD cards from RX 6000 up, the fastest here. Its first start prepares shaders for a few minutes.',
+    continued: missing.includes('continued')
+      ? 'DirectX 12, for NVIDIA and all other cards. The first Play downloads it (40 MB) and prepares its shaders, which can take up to an hour.'
+      : 'DirectX 12, for NVIDIA and all other cards. Its first start prepares shaders, which can take up to an hour.',
+    classic: 'The engine from before (DirectX 12). The first one in this list is faster on this card.',
+  }
+  return renderQuickRow(
+    'Engine',
+    hints[active],
+    renderSegmentedHtml(
+      'option',
+      'engine',
+      active === engines[0] ? 'auto' : active,
+      engines.map((id, place) => ({ value: place === 0 ? 'auto' : id, label: ENGINE_NAMES[id] })),
+    ),
+  )
+}
+
+/** One setting of the AMD engine. A value it got elsewhere (its menu in the game) is listed as it is. */
+function renderEngineSetting(setting: EngineSetting): string {
+  const unset = setting.choices.some(c => c.value === 'default') ? 'default' : ''
+  const current = enginePage?.values[setting.key] ?? unset
+  const known = setting.choices.some(c => c.value === current)
+  const control =
+    setting.choices.length <= 4 && (known || !current)
+      ? renderSegmentedHtml('engine', setting.key, current, setting.choices)
+      : `
+      <div class="select-wrap">
+        <select class="select-native" id="engine-${esc(setting.key)}" data-engine-setting="${esc(setting.key)}" aria-label="${esc(t(setting.label))}">
+          ${known ? '' : `<option value="" selected disabled>${esc(current || t('Auto'))}</option>`}
+          ${setting.choices.map(c => `<option value="${esc(c.value)}"${c.value === current ? ' selected' : ''}>${esc(t(c.label))}</option>`).join('')}
+        </select>
+        <span class="select-chevron">${icons.chevron}</span>
+      </div>`
+  return renderQuickRow(setting.label, setting.description, control)
+}
+
 function renderQuickGraphicsInner(): string {
+  if (newEngineActive()) {
+    return `<div class="quick-grid">${renderEngineChoice()}${enginePage!.settings.map(renderEngineSetting).join('')}</div>`
+  }
   const up = settingValue('upscaler')
   const fg = settingValue('frame_generation')
   const fgOff = fg === 'default' || fg === 'off'
@@ -1517,6 +1646,7 @@ function renderQuickGraphicsInner(): string {
   return `
     ${renderPresetSelectorCard(true)}
     <div class="quick-grid">
+      ${renderEngineChoice()}
       ${row(
         t('Ray tracing'),
         config.launch.rt === 'lite'
@@ -2633,6 +2763,19 @@ function renderKeybindsTab(): string {
     ${groupsHtml}`
 }
 
+/** The pages of the DirectX 12 engines' graphics say so while Play starts the AMD one. */
+function renderClassicOnlyNote(): string {
+  if (!newEngineActive()) return ''
+  return `
+    <div class="mfg-inline-bar engine-note">
+      <div class="quick-copy">
+        <span class="quick-label">${esc(t('These settings are for the other engines'))}</span>
+        <small class="quick-hint">${esc(t('Play starts the AMD engine. Its settings are on the Drive page and in the pause menu of the game.'))}</small>
+      </div>
+      <button type="button" class="btn sm" data-tab="Play">${esc(t('Open'))}</button>
+    </div>`
+}
+
 function drawSettingsTabContent(): void {
   const host = el('settings-content')
   if (!host) return
@@ -2651,6 +2794,7 @@ function drawSettingsTabContent(): void {
 
   if (settingsTab === 'graphics') {
     host.innerHTML = `
+      ${renderClassicOnlyNote()}
       ${renderDriverBlockedBanner()}
       ${renderPresetSelectorCard(false)}
       <div class="flat-rows">${graphicsTabFields.map(renderFieldByKey).join('')}</div>
@@ -2667,6 +2811,7 @@ function drawSettingsTabContent(): void {
 
   if (settingsTab === 'upscaling') {
     host.innerHTML = `
+      ${renderClassicOnlyNote()}
       ${renderLockedNoticeBanner()}
       ${renderUpscalingCallout()}
       ${renderDlssRuntimeCallouts()}
@@ -3304,7 +3449,7 @@ let coopAddresses: string[] | null = null
 
 function ensureCoopConfig(): CoopConfig {
   if (!config.coop) {
-    config.coop = { mode: 'off', name: '', password: '', host: '', character: 'jason', sameCharacter: true }
+    config.coop = { mode: 'off', name: '', password: '', host: '', character: 'jason', sameCharacter: true, alone: true }
   }
   return config.coop
 }
@@ -3340,6 +3485,9 @@ function coopChangeField(field: string, target: HTMLInputElement | HTMLSelectEle
       break
     case 'sameCharacter':
       c.sameCharacter = (target as HTMLInputElement).checked
+      break
+    case 'alone':
+      c.alone = (target as HTMLInputElement).checked
       break
   }
   void saveConfig(t('Online'))
@@ -3386,6 +3534,15 @@ function renderCoopCard(): string {
   const rows = [
     row(t('Online mode'), modeText, select('mode', c.mode, [['off', t('Off (alone)')], ['host', t('Host (my server)')], ['join', t('Join a friend')]])),
   ]
+  if (c.mode === 'off') {
+    rows.push(
+      row(
+        t('F8 menu when alone'),
+        t('Swap Jason and Lucia, skip a mission, cars and weapons, without a friend. Needs Enable mods.'),
+        `<label class="switch"><input type="checkbox" data-coop="alone"${c.alone ? ' checked' : ''}><span class="switch-track"></span></label>`,
+      ),
+    )
+  }
   if (c.mode !== 'off') {
     rows.push(row(t('Your name'), t('Shown to the other player (up to 24 letters).'), text('name', c.name, 'Player')))
     rows.push(row(t('Password'), t('The same on both PCs. Without it nobody gets in.'), text('password', c.password, t('password'), 'password')))
@@ -4053,7 +4210,7 @@ async function launchProcess(kind: ProcessKind): Promise<void> {
 
   try {
     await flushSettingWrites()
-    await Promise.all([configQueue, settingsQueue, bindingsQueue])
+    await Promise.all([configQueue, settingsQueue, bindingsQueue, engineQueue])
     await invoke<void>('start_process', { config, kind, changes: {} })
   } catch (error) {
     telemetry.startedAt = null
@@ -4585,7 +4742,10 @@ function selectTab(next: Tab, focus = false): void {
     renderPane()
     const canvas = el('canvas')
     if (canvas) canvas.scrollTop = 0
-    if (tab === 'Settings' || tab === 'Play') void refreshSettings()
+    if (tab === 'Settings' || tab === 'Play') {
+      void refreshSettings()
+      void refreshEngine()
+    }
     if (tab === 'Mods') void refreshMods()
     if (tab === 'Runtimes' && !runtimeBusy) void refreshRuntimes()
     if (tab === 'Setup') void refreshSetup()
@@ -5479,6 +5639,8 @@ function wireEvents(): void {
         if (kind === 'setting') {
           saveTitleSetting(key, val)
           refreshSettingsViewPreservingFocus()
+        } else if (kind === 'engine') {
+          saveEngineSetting(key, val)
         } else {
           setLaunchOptionValue(key as keyof LaunchOptions, val)
         }
@@ -5533,6 +5695,8 @@ function wireEvents(): void {
       if (!Number.isNaN(idx)) void toggleScriptHook(idx, (target as HTMLInputElement).checked)
     } else if (target.dataset.path) {
       void changePath(target.dataset.path as keyof Paths | 'mfgUnlocker', target.value.trim())
+    } else if (target.dataset.engineSetting) {
+      saveEngineSetting(target.dataset.engineSetting, target.value)
     } else if (target.dataset.setting) {
       saveTitleSetting(target.dataset.setting, target.value)
       refreshSettingsViewPreservingFocus()
@@ -5789,12 +5953,16 @@ function wireEvents(): void {
     { capture: true, passive: false },
   )
 
+  // Behind the game the page stands still: nothing moves and nothing is read again until it is in front.
+  const rest = () => document.documentElement.classList.toggle('resting', !document.hasFocus())
+  window.addEventListener('blur', rest)
   window.addEventListener('focus', () => {
+    rest()
     void refreshSettings()
   })
 
   window.setInterval(() => {
-    if (!document.hidden && (tab === 'Settings' || tab === 'Play')) {
+    if (!document.hidden && document.hasFocus() && (tab === 'Settings' || tab === 'Play')) {
       void refreshSettings()
     }
   }, 2500)
@@ -6028,7 +6196,10 @@ async function main(): Promise<void> {
         } else {
           setNotice(process.message, process.failed)
         }
-        if (process.kind === 'play') void refreshSettings()
+        if (process.kind === 'play') {
+          void refreshSettings()
+          void refreshEngine()
+        }
       }
       updateChrome()
     }),
@@ -6105,6 +6276,7 @@ async function main(): Promise<void> {
 
   void refreshReady()
   void refreshSettings()
+  void refreshEngine()
   void refreshBindings()
   void refreshMods(false)
   if (config.paths.larpExe) {
