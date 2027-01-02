@@ -7,6 +7,8 @@
   repository shows every change.
 - `mesa-upgrade.py`: our changes to the graphics driver. The driver is Mesa 26.3.3 (MIT,
   <https://archive.mesa3d.org/mesa-26.3.3.tar.xz>) with `amd\patches\windows\mesa.patch`, then this script.
+- `art\`: what draws our icon, the loading screen and the letters of the counter and the F5 menu (Passion One, SIL Open
+  Font License 1.1, `amd\crates\pengvin-canvas\PassionOne-OFL.txt`).
 - `build-amd.sh`, `build-driver.sh`, `driver-id.sh`, `stage.sh`: how both were built and put together, with the folders
   of the PC they were built on. Needed: Rust 1.100.1, Clang 23.1.7, glslang 16.7.0, Visual Studio 2022's build tools and
   the Windows SDK 10.0.26100; for the driver also Meson, Ninja, Mako, PyYAML, win_flex_bison and zlib.

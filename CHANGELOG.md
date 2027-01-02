@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.1 — Upgrade GT(a) Launcher: our own counter, icon and lettering, and a start at the full resolution
+
+- **Fix: with the AMD engine the game did not start with the upscaler Off or Game's own** ("Frame generation needs an upscaler other than Built-in TAAU"). Generated frames are made from what FSR or XeSS knows about the picture, so without them frame generation now rests, the game starts, and your choice comes back with the upscaler. For the full resolution *with* generated frames choose FSR 4.1 and the quality Native (100%).
+- **A counter of our own** (F3) in the launcher's colours. The large number is what reaches the screen, real and generated frames together; the small one beside it is the real frames. Everything the full counter showed is still there, in a new order.
+- **Our icon**, two palms and "Up", on the launcher, on the game's window and in the pause menu, where the engine's page now has the launcher's colours and a new order of its tabs and settings.
+- **New lettering** in the launcher, the counter and the F5 menu: Passion One (SIL Open Font License), heavy and round like the letters of the GTA logo. The log keeps letters of one width.
+
 ## 1.6.0 — Upgrade GT(a) Launcher: a second, much faster engine for AMD cards, Vodka Continued's for the others
 
 - **A new engine for AMD cards from the Radeon RX 6000 series up**, chosen by itself when the card can run it: our fork of **WingVIn 0.1.22** by its authors (GPL-3.0-or-later, see `engine\CREDITS.txt`), which draws with Vulkan and brings its own graphics driver for the game (Mesa RADV; the driver of Windows stays as it is). The launcher downloads it at the first Play (150 MB, checked against its SHA-256); its source is `upgrade-engine-amd-source.zip` of this release and `engine/` of the repository.

@@ -12,27 +12,35 @@
  * Sizes are for a 1040x700 window; main.ts zooms the whole page with the window.
  * ============================================================================ */
 
+/* Passion One (SIL Open Font License, fonts/OFL.txt), heavy and rounded like the letters of the GTA logo. Its capitals
+   are low for their size, so it is set a little larger and every size below reads as before. */
 @font-face {
-  font-family: Archivo;
-  src: url(./fonts/archivo-latin.woff2) format("woff2");
-  font-weight: 100 900;
-  font-stretch: 62% 125%;
-  font-style: normal;
+  font-family: "Passion One";
+  src: url(./fonts/PassionOne-Regular.ttf) format("truetype");
+  font-weight: 100 649;
+  size-adjust: 112%;
   font-display: block;
 }
 
 @font-face {
-  font-family: Archivo;
-  src: url(./fonts/archivo-italic-latin.woff2) format("woff2");
-  font-weight: 100 900;
-  font-stretch: 62% 125%;
-  font-style: italic;
+  font-family: "Passion One";
+  src: url(./fonts/PassionOne-Bold.ttf) format("truetype");
+  font-weight: 650 850;
+  size-adjust: 112%;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Passion One";
+  src: url(./fonts/PassionOne-Black.ttf) format("truetype");
+  font-weight: 851 900;
+  size-adjust: 112%;
   font-display: block;
 }
 
 :root {
-  --font-sans: Archivo, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --font-display: Archivo, "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Passion One", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Passion One", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   --r: 8px;
   --r-in: 6px;
   --radius-xs: var(--r-in);
@@ -54,16 +62,22 @@
   --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
+:root,
+:root[lang] {
+  /* Numbers and names in the launcher's own letters too; only the log keeps letters of one width. */
+  --font-mono: var(--font-sans);
+  --font-log: "Cascadia Mono", "JetBrains Mono", Consolas, "Microsoft YaHei UI", monospace;
+}
+
 :root[lang="zh-CN"],
 :root[lang="zh-TW"] {
-  --font-sans: Archivo, "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft JhengHei UI", system-ui, sans-serif;
-  --font-display: Archivo, "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", "Microsoft JhengHei UI", system-ui, sans-serif;
-  --font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, "Microsoft YaHei UI", monospace;
+  --font-sans: "Passion One", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft JhengHei UI", system-ui, sans-serif;
+  --font-display: "Passion One", "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", "Microsoft JhengHei UI", system-ui, sans-serif;
 }
 
 :root[lang="ko"] {
-  --font-sans: Archivo, "Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
-  --font-display: Archivo, "Segoe UI Variable Display", "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+  --font-sans: "Passion One", "Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+  --font-display: "Passion One", "Segoe UI Variable Display", "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
 }
 
 html,
@@ -163,9 +177,7 @@ select:disabled {
 
 .wordmark-name {
   font-family: var(--font-display);
-  font-style: italic;
   font-weight: 900;
-  font-stretch: 118%;
   font-size: 30px;
   line-height: 0.86;
   letter-spacing: -0.02em;
@@ -912,7 +924,6 @@ select:disabled {
   font-family: var(--font-display);
   font-size: 34px;
   font-weight: 800;
-  font-stretch: 105%;
   line-height: 1;
   letter-spacing: -0.02em;
   color: var(--fg);
@@ -1693,4 +1704,8 @@ select:disabled {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 10%, var(--raise));
   color: var(--fg);
+}
+
+.console-output {
+  font-family: var(--font-log);
 }

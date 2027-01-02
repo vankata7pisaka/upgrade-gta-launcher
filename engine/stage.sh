@@ -8,6 +8,8 @@ mkdir -p "$TO/deps/mesa-inst" "$TO/built-in/mods/cheat-menu"
 OUT=/d/UpgradeGTa-work/target/x86_64-pc-windows-msvc/release
 cp $OUT/pengvin.exe "$TO/upgrade-engine.exe"
 cp "$W"/{SDL3.dll,msvcp140.dll,vcruntime140.dll,vcruntime140_1.dll,CREDITS.txt,LICENSE.txt,KEYBINDS.txt} "$TO/"
+# The letters of the counter and the F5 menu: their license goes with them.
+{ printf '\n\n==== Passion One: the letters of the counter (F3) and the F5 menu ====\n\n'; cat /e/UpgradeGTa/engine/amd/crates/pengvin-canvas/PassionOne-OFL.txt; } >> "$TO/CREDITS.txt"
 cp -r "$W/deps/fsr4" "$W/deps/xefg" "$TO/deps/"
 cp -r "$W/deps/mesa-inst/." "$TO/deps/mesa-inst/"
 cp $M/vulkan_radeon.dll "$TO/deps/mesa-inst/bin/vulkan_radeon.dll" # ours (build-driver.sh) in place of theirs
@@ -19,7 +21,8 @@ The AMD engine of Upgrade GT(a) Launcher.
 
 This is a modified version of WingVIn 0.1.22 (GPL-3.0-or-later, LICENSE.txt), made by its authors
 named in CREDITS.txt: https://radicle.network/nodes/oak.radicle.garden/rad:z3LpR11DDTA6XyYrPfBAXGt4DGCho
-Changed by Upgrade GT(a) in January 2027: memory use on 8 GB cards, frame generation, the driver in
+Changed by Upgrade GT(a) in January 2027: memory use on 8 GB cards, frame generation, the counter (F3), the look and
+the order of the pause menu's page, the icon, the lettering (Passion One, SIL Open Font License), the driver in
 deps\mesa-inst (Mesa 26.3.3 with our changes, MIT), the folders for saves and mods, which the launcher gives, and the
 key F5 for the menu in built-in\mods\cheat-menu, which opens where GrandTheftMenu is switched on (that one cannot draw here).
 The changed source belongs to this program and is published with it. Do not report problems of this version to WingVIn.

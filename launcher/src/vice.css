@@ -63,21 +63,21 @@
 }
 
 .wordmark-script {
-  font-family: "Brush Script MT", "Segoe Script", cursive;
-  font-size: 36px;
+  font-family: var(--font-display);
+  font-weight: 900;
+  font-size: 29px;
   line-height: 1;
+  letter-spacing: 0.01em;
   color: #ffd1ec;
-  transform: rotate(-7deg) translateY(2px);
   text-shadow: 0 0 4px var(--neon-pink), 0 0 12px var(--neon-pink), 0 0 26px var(--neon-pink);
 }
 
 .wordmark-block {
   font-family: var(--font-display);
-  font-style: italic;
   font-weight: 900;
-  font-stretch: 118%;
-  font-size: 21px;
-  letter-spacing: 0.05em;
+  font-size: 29px;
+  line-height: 1;
+  letter-spacing: 0.01em;
   color: #d9fdff;
   text-shadow: 0 0 4px var(--neon-cyan), 0 0 12px var(--neon-cyan);
 }
@@ -212,9 +212,7 @@
 }
 
 .page-title {
-  font-style: italic;
   font-weight: 900;
-  font-stretch: 112%;
   text-transform: uppercase;
   letter-spacing: 0.03em;
   color: #fff;
@@ -254,7 +252,6 @@
   min-width: 170px;
   background: linear-gradient(90deg, var(--neon-pink) 0%, var(--sunset) 100%);
   color: #1a0010;
-  font-style: italic;
   font-weight: 900;
   text-transform: uppercase;
   letter-spacing: 0.12em;
@@ -288,8 +285,9 @@
     display: none;
   }
 
-  .wordmark-script {
-    font-size: 28px;
+  .wordmark-script,
+  .wordmark-block {
+    font-size: 24px;
   }
 
   .rail-version {
@@ -374,7 +372,6 @@
   display: grid;
   place-items: center;
   font-weight: 900;
-  font-style: italic;
   font-size: 20px;
   color: var(--neon-cyan, #2de2e6);
   border: 2px solid color-mix(in srgb, var(--neon-cyan, #2de2e6) 55%, transparent);

@@ -229,7 +229,7 @@ $makensis = if (-not $SkipInstaller) { Find-Makensis } else { $null }
 $rootFiles = @('vodka.exe', 'vodka-launcher.exe', 'LICENSE', 'README.md', 'README.zh-CN.md', 'CHANGELOG.md', 'play.ps1')
 $subfolders = @{
     'scripts' = '^(get-runtimes\.ps1|shader-pack\.sha256)$'
-    'licenses' = '^(D3D12MA-(LICENSE|NOTICES)|VI-Ultrawide-CREDITS)\.txt$'
+    'licenses' = '^(D3D12MA-(LICENSE|NOTICES)|VI-Ultrawide-CREDITS|PassionOne-OFL)\.txt$'
     'pipelines-list' = '^(created-pipelines\.bin|quad-pipelines\.txt)$'
 }
 $copies = [ordered]@{
@@ -243,6 +243,7 @@ $copies = [ordered]@{
     'licenses/D3D12MA-LICENSE.txt' = 'crates\larp-gpu\d3d12ma\LICENSE.txt'
     'licenses/D3D12MA-NOTICES.txt' = 'crates\larp-gpu\d3d12ma\NOTICES.txt'
     'licenses/VI-Ultrawide-CREDITS.txt' = 'crates\larp-ultrawide\CREDITS.txt'
+    'licenses/PassionOne-OFL.txt' = 'launcher\src\fonts\OFL.txt'
 }
 # The list of the game's pipelines, when the owner put one in pipelines-list/ (not in the
 # repository; see pipelines-list/README.md): hashes and render state only. Its shaders

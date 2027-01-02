@@ -1599,23 +1599,37 @@ function renderEngineChoice(): string {
   )
 }
 
+/** Why a setting of the AMD engine changes nothing now: both of these work from the upscaler. Its value stays saved. */
+function engineSettingRests(key: string): string | undefined {
+  const upscaler = enginePage?.values['display.upscaler']
+  if (key === 'display.frame_generation' && (upscaler === 'off' || upscaler === 'title')) {
+    return 'Needs FSR or XeSS. For the full resolution with generated frames choose FSR 4.1 with the quality Native (100%).'
+  }
+  if (key === 'display.upscaler_quality' && upscaler === 'off') {
+    return 'The game already draws the full resolution.'
+  }
+  return undefined
+}
+
 /** One setting of the AMD engine. A value it got elsewhere (its menu in the game) is listed as it is. */
 function renderEngineSetting(setting: EngineSetting): string {
   const unset = setting.choices.some(c => c.value === 'default') ? 'default' : ''
-  const current = enginePage?.values[setting.key] ?? unset
+  const chosen = enginePage?.values[setting.key] ?? unset
+  const rests = engineSettingRests(setting.key)
+  const current = rests && setting.key === 'display.frame_generation' ? 'off' : chosen
   const known = setting.choices.some(c => c.value === current)
   const control =
     setting.choices.length <= 4 && (known || !current)
-      ? renderSegmentedHtml('engine', setting.key, current, setting.choices)
+      ? renderSegmentedHtml('engine', setting.key, current, setting.choices, Boolean(rests))
       : `
       <div class="select-wrap">
-        <select class="select-native" id="engine-${esc(setting.key)}" data-engine-setting="${esc(setting.key)}" aria-label="${esc(t(setting.label))}">
+        <select class="select-native" id="engine-${esc(setting.key)}" data-engine-setting="${esc(setting.key)}" aria-label="${esc(t(setting.label))}"${rests ? ' disabled' : ''}>
           ${known ? '' : `<option value="" selected disabled>${esc(current || t('Auto'))}</option>`}
           ${setting.choices.map(c => `<option value="${esc(c.value)}"${c.value === current ? ' selected' : ''}>${esc(t(c.label))}</option>`).join('')}
         </select>
         <span class="select-chevron">${icons.chevron}</span>
       </div>`
-  return renderQuickRow(setting.label, setting.description, control)
+  return renderQuickRow(setting.label, rests ?? setting.description, control)
 }
 
 function renderQuickGraphicsInner(): string {

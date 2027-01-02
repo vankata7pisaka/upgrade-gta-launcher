@@ -34,9 +34,9 @@ pub const PACK: Pack = Pack {
     title: "the AMD engine",
     folder: FOLDER,
     exe: EXE,
-    urls: &["https://github.com/vankata7pisaka/upgrade-gta-launcher/releases/download/v1.6.0/upgrade-engine-amd-win64.zip"],
-    sha256: "9557057ef2ff48aa69817ecb5608643158a993f466f8dfdaa1b5ae3733439902",
-    bytes: 150_807_781,
+    urls: &["https://github.com/vankata7pisaka/upgrade-gta-launcher/releases/download/v1.6.1/upgrade-engine-amd-win64.zip"],
+    sha256: "f2ab08ddc70fef2136f7973812b9bdc6689728856aaa8a8deeda805f5086678d",
+    bytes: 150_854_334,
     takes: |_| true,
 };
 
@@ -113,7 +113,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "display.upscaler",
         label: "Upscaler",
-        description: "Draws at a lower resolution and builds the full picture from it. FSR 4.1 has the better picture, FSR 3.1 costs a little less.",
+        description: "Draws at a lower resolution and builds the full picture from it. FSR 4.1 has the better picture, FSR 3.1 costs a little less. Off draws every pixel and is the slowest.",
         choices: &[
             c("fsr4", "FSR 4.1"),
             c("fsr3", "FSR 3.1"),
@@ -128,7 +128,7 @@ pub const SETTINGS: &[Setting] = &[
         label: "Upscaler quality",
         description: "Quality draws 1280 × 720 for a 1080p picture.",
         choices: &[
-            c("native", "Native AA"),
+            c("native", "Native (100%)"),
             c("ultra_quality", "Ultra Quality"),
             c("quality", "Quality"),
             c("balanced", "Balanced"),
